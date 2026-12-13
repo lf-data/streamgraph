@@ -247,7 +247,7 @@ def claude_node(
     node_name = name or "claude"
     call_claude.__name__ = node_name
     call_claude.__qualname__ = node_name
-    call_claude.__signature__ = inspect.Signature(
+    signature = inspect.Signature(
         [
             inspect.Parameter(
                 field, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=str
@@ -255,6 +255,7 @@ def claude_node(
             for field in fields
         ]
     )
+    call_claude.__signature__ = signature  # type: ignore[attr-defined]
     call_claude.__annotations__ = {field: str for field in fields}
     summary = description or f"Ask {model} with a prompt template."
     if fields:

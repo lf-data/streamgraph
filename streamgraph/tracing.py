@@ -74,10 +74,10 @@ class Span:
         self.node_id = node_id
         self.kind = kind
         self.start = time.perf_counter()
-        self.end = None
-        self.error = None
-        self.inputs = None
-        self.output = None
+        self.end: Optional[float] = None
+        self.error: Optional[str] = None
+        self.inputs: Optional[Dict[str, Any]] = None
+        self.output: Any = None
 
     @property
     def duration_ms(self) -> Optional[float]:

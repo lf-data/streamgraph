@@ -36,7 +36,7 @@ import copy
 import inspect
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional, Union
+from typing import Any, Optional, TypeVar, Union
 import html
 import os
 import urllib.error
@@ -55,6 +55,9 @@ from .tracing import _span, _record_output
 logger = logging.getLogger(__name__)
 
 counter = _id_counter()
+
+_B = TypeVar("_B", bound="Base")
+_L = TypeVar("_L", bound="Layer")
 
 
 def _reset_id(nodes: Union[List, Dict, Tuple]) -> Union[List, Dict, Tuple]:
@@ -171,8 +174,8 @@ def _record_failure(exc: BaseException, failed: "Base") -> None:
     if getattr(exc, "streamgraph_node", None) is not None:
         return
     try:
-        exc.streamgraph_node = failed.name
-        exc.streamgraph_node_id = failed.id
+        exc.streamgraph_node = failed.name  # type: ignore[attr-defined]
+        exc.streamgraph_node_id = failed.id  # type: ignore[attr-defined]
     except AttributeError:  # exceptions with __slots__
         pass
     logger.error(
@@ -428,7 +431,7 @@ def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
     return Layer(inputs)
 
 
-def node() -> "Node":
+def node() -> Callable[[Callable[..., Any]], "Node"]:
     """Create a `Node` instance.
 
     This function wraps a callable function into a `Node`.
@@ -452,7 +455,20 @@ class Base:
     It provides methods for adding nodes to the chain in different positions,
     but the actual implementation of adding a
     node must be provided by subclasses.
+
+    Attributes:
+        name (str): The display name, also used as the default tool name.
+        id (str): A unique identifier of this instance.
     """
+
+    name: str
+    id: str
+    _node_type: str
+    _nodes: Any
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Execute synchronously; implemented by subclasses."""
+        raise NotImplementedError
 
     def add_node(self, other: Any, before: bool) -> "Base":
         """Add a node to the chain.
@@ -479,7 +495,7 @@ class Base:
         """Return a fresh unique ID for this object."""
         return self.name + str(next(counter))
 
-    def _clone(self) -> "Base":
+    def _clone(self: _B) -> _B:
         """Return a structural copy of the object with a new ID.
 
         The copy shares the wrapped functions (and the objects they are
@@ -643,8 +659,7 @@ class Chain(Base):
         """
         assert len(nodes) > 1, "There must be at least two nodes"
         _check_input_node(nodes)
-        nodes = _reset_id(nodes)
-        self._nodes = nodes
+        self._nodes = _reset_id(nodes)
         if name is not None:
             self.name = name
         else:
@@ -950,7 +965,7 @@ class Layer(Base):
             self.name = "Layer"
         self._is_dict = isinstance(nodes, dict)
         self.id = self.name + str(next(counter))
-        self._executor = None
+        self._executor: Optional[ThreadPoolExecutor] = None
         self._executor_lock = threading.Lock()
 
     def _get_executor(self) -> ThreadPoolExecutor:
@@ -968,9 +983,10 @@ class Layer(Base):
                         max_workers=max(len(self._nodes) - 1, 1),
                         thread_name_prefix=f"streamgraph-{self.id}",
                     )
+        assert self._executor is not None
         return self._executor
 
-    def _clone(self) -> "Layer":
+    def _clone(self: _L) -> _L:
         """Return a copy of the layer with its own (lazy) thread pool."""
         clone = super()._clone()
         clone._executor = None

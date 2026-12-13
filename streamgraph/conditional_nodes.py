@@ -26,7 +26,7 @@ structure with conditional and looping nodes, making
 it possible to create dynamic, branching, and iterative processes.
 """
 
-from typing import Optional
+from typing import Optional, TypeVar
 
 from .components import logger, Any
 from .components import Callable, Base, Node
@@ -34,8 +34,13 @@ from .components import _check_input_node, _record_failure
 from .components import _resolve, _spread
 from .tracing import _span, _record_output
 
+_I = TypeVar("_I", bound="IfNode")
+_LN = TypeVar("_LN", bound="LoopNode")
 
-def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
+
+def ifnode(
+    true_node: "Base", false_node: "Base"
+) -> Callable[[Callable[..., Any]], "IfNode"]:
     """Create a `IfNode` instance.
 
     This function wraps a callable function into a `IfNode`.
@@ -55,7 +60,7 @@ def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
 
 def loopnode(
     loop_node: "Base", max_iterations: Optional[int] = None
-) -> "LoopNode":
+) -> Callable[[Callable[..., Any]], "LoopNode"]:
     """Create a `LoopNode` instance.
 
     This function wraps a callable function into a `LoopNode`.
@@ -130,7 +135,7 @@ class IfNode(Node):
         self.true_node = true_node._clone()
         self.false_node = false_node._clone()
 
-    def _clone(self) -> "IfNode":
+    def _clone(self: _I) -> _I:
         """Return a copy of the node whose branches are cloned too."""
         clone = super()._clone()
         clone.true_node = self.true_node._clone()
@@ -267,7 +272,7 @@ class LoopNode(Node):
         self.loop_node = loop_node._clone()
         self.max_iterations = max_iterations
 
-    def _clone(self) -> "LoopNode":
+    def _clone(self: _LN) -> _LN:
         """Return a copy of the node whose loop body is cloned too."""
         clone = super()._clone()
         clone.loop_node = self.loop_node._clone()

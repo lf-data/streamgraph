@@ -185,12 +185,12 @@ def _type_schema(tp: Any) -> Dict[str, Any]:
         collections.abc.Iterable,
         collections.abc.Set,
     ):
-        schema: Dict[str, Any] = {"type": "array"}
+        array: Dict[str, Any] = {"type": "array"}
         if args:
-            schema["items"] = _type_schema(args[0])
+            array["items"] = _type_schema(args[0])
         if tp in (set, frozenset) or origin in (set, frozenset):
-            schema["uniqueItems"] = True
-        return schema
+            array["uniqueItems"] = True
+        return array
     if tp is tuple or origin is tuple:
         if len(args) == 2 and args[1] is Ellipsis:
             return {"type": "array", "items": _type_schema(args[0])}
@@ -225,7 +225,7 @@ def _typed_dict_schema(tp: type) -> Dict[str, Any]:
     return {
         "type": "object",
         "properties": {key: _type_schema(hint) for key, hint in hints.items()},
-        "required": sorted(tp.__required_keys__),
+        "required": sorted(getattr(tp, "__required_keys__", ())),
     }
 
 
@@ -436,10 +436,12 @@ def _pipeline_outline(obj: Base) -> str:
         return "[" + " | ".join(parts) + "]"
     if hasattr(obj, "loop_node"):
         return f"loop({_pipeline_outline(obj.loop_node)} until {obj.name})"
-    if hasattr(obj, "true_node"):
+    true_node = getattr(obj, "true_node", None)
+    if true_node is not None:
+        false_node = obj.false_node  # type: ignore[attr-defined]
         return (
-            f"if {obj.name} then {_pipeline_outline(obj.true_node)} "
-            f"else {_pipeline_outline(obj.false_node)}"
+            f"if {obj.name} then {_pipeline_outline(true_node)} "
+            f"else {_pipeline_outline(false_node)}"
         )
     return obj.name
 
