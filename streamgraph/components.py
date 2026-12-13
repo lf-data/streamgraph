@@ -78,6 +78,34 @@ def _reset_id(nodes: Union[List, Dict, Tuple]) -> Union[List, Dict, Tuple]:
     return [item._clone() for item in nodes]
 
 
+def _record_failure(exc: BaseException, failed: "Base") -> None:
+    """Tag an exception with the innermost node that raised it.
+
+    The first (innermost) node, chain or layer that sees the exception
+    stores its name and ID on it as ``streamgraph_node`` and
+    ``streamgraph_node_id`` and logs it once; outer wrappers leave it
+    untouched, so the error is reported where it happened and not once
+    per nesting level.
+
+    Args:
+        exc (BaseException): The exception being propagated.
+        failed (Base): The object whose execution raised it.
+    """
+    if getattr(exc, "streamgraph_node", None) is not None:
+        return
+    try:
+        exc.streamgraph_node = failed.name
+        exc.streamgraph_node_id = failed.id
+    except AttributeError:  # exceptions with __slots__
+        pass
+    logger.error(
+        "%s: %s",
+        type(exc).__name__,
+        exc,
+        extra={"id": failed.id, "name_class": failed.name},
+    )
+
+
 def _create_mermaid(nodes: Union[List, Tuple, Dict]) -> Tuple:
     """Convert a collection of nodes into a Mermaid diagram representation.
 
@@ -387,6 +415,38 @@ class Base:
             clone._nodes = _reset_id(self._nodes)
         return clone
 
+    def as_tool(
+        self, name: Optional[str] = None, description: Optional[str] = None
+    ) -> Any:
+        """Expose this node or chain as a tool for LLMs and MCP.
+
+        Args:
+            name (Optional[str]): The tool name (required for unnamed
+                chains and layers).
+            description (Optional[str]): Defaults to the docstring of the
+                first function plus an outline of the pipeline.
+
+        Returns:
+            streamgraph.schema.Tool: The tool.
+        """
+        from .schema import Tool
+
+        return Tool(self, name=name, description=description)
+
+    def tool_definition(
+        self, fmt: str = "mcp", name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return the tool definition for MCP, Claude or OpenAI.
+
+        Args:
+            fmt (str): ``"mcp"``, ``"anthropic"`` or ``"openai"``.
+            name (Optional[str]): The tool name.
+
+        Returns:
+            Dict[str, Any]: The definition, ready for the provider's API.
+        """
+        return self.as_tool(name=name).definition(fmt)
+
     def __rshift__(self, other) -> "Base":
         """Add a node to the chain after the current node.
 
@@ -574,7 +634,7 @@ class Chain(Base):
             )
             return x
         except Exception as e:
-            logger.error(e, extra={"id": self.id, "name_class": self.name})
+            _record_failure(e, self)
             raise
 
     @_deprecated_method(msg="This method is replace by 'save' method.")
@@ -862,7 +922,7 @@ class Layer(Base):
             )
             return res
         except Exception as e:
-            logger.error(e, extra={"id": self.id, "name_class": self.name})
+            _record_failure(e, self)
             raise
 
     def __repr__(self) -> str:
@@ -984,7 +1044,7 @@ class Node(Base):
             )
             return self.func(*args, **kwargs)
         except Exception as e:
-            logger.error(e, extra={"id": self.id, "name_class": self.name})
+            _record_failure(e, self)
             raise
 
     def __repr__(self) -> str:

@@ -54,6 +54,7 @@ from pythonjsonlogger import jsonlogger
 from colorama import init, Fore, Style
 from .components import Layer, Node, Chain, node
 from .conditional_nodes import IfNode, LoopNode, ifnode, loopnode
+from .schema import Tool, Toolkit, ToolInputError, input_schema
 
 
 __author__ = "Francesco Lorè"
@@ -271,4 +272,8 @@ __all__ = [
     "LoopNode",
     "logger",
     "enable_logging",
+    "Tool",
+    "Toolkit",
+    "ToolInputError",
+    "input_schema",
 ]
