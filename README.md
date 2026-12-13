@@ -17,9 +17,9 @@ StreamGraph is a Python library designed for creating and managing chains of fun
 ## Installation
 
 ```bash
-pip install streamgraph-python            # core, Python 3.9+
-pip install "streamgraph-python[mcp]"     # + MCP server (Python 3.10+)
-pip install "streamgraph-python[llm]"     # + Claude nodes (Python 3.10+)
+pip install streamgraph-python            # core, Python 3.10+
+pip install "streamgraph-python[mcp]"     # + MCP server
+pip install "streamgraph-python[llm]"     # + Claude nodes
 pip install "streamgraph-python[all]"     # everything
 ```
 

@@ -17,6 +17,8 @@
 - `enable_logging()`; type information (`py.typed`).
 
 ### Changed
+- Requires Python 3.10 or later (Python 3.9 reached end of life in
+  October 2025 and is no longer available on GitHub's CI runners).
 - The library no longer configures logging on import: call
   `streamgraph.enable_logging()` to print logs.
 - Layers reuse a thread pool; nodes are cloned structurally instead of
