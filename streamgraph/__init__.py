@@ -60,7 +60,7 @@ __author__ = "Francesco Lorè"
 __email__ = "flore9819@gmail.com"
 __status__ = "Development"
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 init(autoreset=True)
 
@@ -227,10 +227,37 @@ class ColoredJsonFormatter(jsonlogger.JsonFormatter):
 
 
 logger = logging.getLogger(__name__)
-handler = logging.StreamHandler()
-handler.setFormatter(ColoredJsonFormatter())
-logger.addHandler(handler)
-logger.setLevel(logging.DEBUG)
+# A library must not decide where its logs go: by default they are
+# discarded, and the application chooses with `enable_logging` or with
+# its own logging configuration.
+logger.addHandler(logging.NullHandler())
+
+
+def enable_logging(level: int = logging.INFO) -> logging.Handler:
+    """Print StreamGraph logs to stderr as colored JSON.
+
+    Before version 0.2.0 this was done automatically on import.
+    Call it again to change the level: the handler is added only once.
+
+    Args:
+        level (int): The minimum level to print. Node-level events
+            (start and end of every node) are logged at DEBUG,
+            chain and layer events at INFO.
+
+    Returns:
+        logging.Handler: The handler attached to the `streamgraph` logger.
+    """
+    for existing in logger.handlers:
+        if isinstance(existing.formatter, ColoredJsonFormatter):
+            existing.setLevel(level)
+            logger.setLevel(level)
+            return existing
+    handler = logging.StreamHandler()
+    handler.setFormatter(ColoredJsonFormatter())
+    handler.setLevel(level)
+    logger.addHandler(handler)
+    logger.setLevel(level)
+    return handler
 
 
 __all__ = [
@@ -243,4 +270,5 @@ __all__ = [
     "IfNode",
     "LoopNode",
     "logger",
+    "enable_logging",
 ]

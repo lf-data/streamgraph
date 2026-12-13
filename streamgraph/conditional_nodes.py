@@ -26,9 +26,9 @@ structure with conditional and looping nodes, making
 it possible to create dynamic, branching, and iterative processes.
 """
 
-from .components import counter, logger, Any
+from .components import logger, Any
 from .components import Callable, Base, Node
-from .components import deepcopy, _input_args, _check_input_node, _reset_id
+from .components import _input_args, _check_input_node
 
 
 def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
@@ -113,18 +113,15 @@ class IfNode(Node):
         super().__init__(func)
         self._node_type = "IfNode"
         _check_input_node([true_node, false_node])
-        true_node = deepcopy(true_node)
-        true_node.id = true_node.name + str(next(counter))
-        if hasattr(true_node, "_nodes"):
-            true_node._nodes = _reset_id(true_node._nodes)
+        self.true_node = true_node._clone()
+        self.false_node = false_node._clone()
 
-        false_node = deepcopy(false_node)
-        false_node.id = false_node.name + str(next(counter))
-        if hasattr(false_node, "_nodes"):
-            false_node._nodes = _reset_id(false_node._nodes)
-
-        self.true_node = true_node
-        self.false_node = false_node
+    def _clone(self) -> "IfNode":
+        """Return a copy of the node whose branches are cloned too."""
+        clone = super()._clone()
+        clone.true_node = self.true_node._clone()
+        clone.false_node = self.false_node._clone()
+        return clone
 
     def __call__(self, *args, **kwargs) -> Any:
         """Execute the conditional logic.
@@ -142,15 +139,15 @@ class IfNode(Node):
             Exception: If an error occurs during the execution.
         """
         try:
-            logger.info(
+            logger.debug(
                 "Start IfNode", extra={"id": self.id, "name_class": self.name}
             )
-            logger.info(
+            logger.debug(
                 "Get bool value",
                 extra={"id": self.id, "name_class": self.name},
             )
             if not self.positional_or_keyword:
-                logger.info(
+                logger.debug(
                     "Select input args",
                     extra={"id": self.id, "name_class": self.name},
                 )
@@ -165,12 +162,12 @@ class IfNode(Node):
                     res, bool
                 ), "The output of IfNode's function must be boolean"
 
-            logger.info(
+            logger.debug(
                 "Execute %s Node",
                 str(res),
                 extra={"id": self.id, "name_class": self.name},
             )
-            logger.info(
+            logger.debug(
                 "End IfNode", extra={"id": self.id, "name_class": self.name}
             )
             return (
@@ -233,12 +230,13 @@ class LoopNode(Node):
         super().__init__(condition_func)
         self._node_type = "LoopNode"
         _check_input_node([loop_node])
-        loop_node = deepcopy(loop_node)
-        loop_node.id = loop_node.name + str(next(counter))
-        if hasattr(loop_node, "_nodes"):
-            loop_node._nodes = _reset_id(loop_node._nodes)
+        self.loop_node = loop_node._clone()
 
-        self.loop_node = loop_node
+    def _clone(self) -> "LoopNode":
+        """Return a copy of the node whose loop body is cloned too."""
+        clone = super()._clone()
+        clone.loop_node = self.loop_node._clone()
+        return clone
 
     def __call__(self, *args, **kwargs) -> Any:
         """Execute the loop node.
@@ -257,7 +255,7 @@ class LoopNode(Node):
             of the loop node or the condition function.
         """
         try:
-            logger.info(
+            logger.debug(
                 "Start LoopNode",
                 extra={"id": self.id, "name_class": self.name},
             )
@@ -265,7 +263,7 @@ class LoopNode(Node):
             condition_met = False
 
             while not condition_met:
-                logger.info(
+                logger.debug(
                     "Iteration %s",
                     str(iteration),
                     extra={"id": self.id, "name_class": self.name},
@@ -288,7 +286,7 @@ class LoopNode(Node):
                     condition_met = self.func(result)
                 iteration += 1
 
-            logger.info(
+            logger.debug(
                 "End LoopNode", extra={"id": self.id, "name_class": self.name}
             )
             return result
