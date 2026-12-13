@@ -264,6 +264,72 @@ tools = kit.definitions("anthropic")   # or "openai", "mcp"
 result = kit.call_safe(name, arguments)  # {"ok": True, "result": ...}
 ```
 
+### Claude as a node
+
+```bash
+pip install "streamgraph-python[llm]"   # Python 3.10+, uses ANTHROPIC_API_KEY or `ant auth login`
+```
+
+```python
+from streamgraph.llm import claude_node
+
+summarize = claude_node("Summarize in one sentence:\n\n{text}", name="summarize")
+translate = claude_node("Translate into Italian:\n\n{sentence}", name="translate")
+
+pipeline = (summarize >> translate) | "summarize_it"
+pipeline("A long English article ...")
+```
+
+Each `{field}` in the prompt becomes a parameter of the node, so the
+chain gets a correct tool schema too. Pass `output_schema=` (a JSON
+Schema, dataclass, TypedDict or pydantic model) to get parsed JSON back
+through structured outputs.
+
+## Async execution
+
+Nodes can wrap `async def` functions. Use `await chain.acall(...)`:
+async nodes are awaited, sync nodes run in worker threads and layer
+members run concurrently.
+
+```python
+import asyncio
+from streamgraph import node
+
+@node()
+async def fetch(url: str) -> str:
+    ...
+
+result = asyncio.run((fetch >> [parse_a, parse_b] >> merge).acall(url))
+```
+
+Calling `chain(...)` still works outside an event loop.
+
+## Tracing
+
+```python
+from streamgraph import trace
+
+with trace(capture_io=True) as t:
+    chain(10)
+
+print(t.summary())   # indented tree with durations and errors
+t.to_dict()          # JSON-compatible spans
+```
+
+## Loops with a safety limit
+
+```python
+@loopnode(loop_node=step, max_iterations=20)
+def done(x):
+    return x > 100
+```
+
+## Diagrams
+
+`chain.show()` returns Mermaid source. `chain.save(path)` picks the format
+from the extension: `.mmd`, `.md` and `.html` are written offline, `.png`
+and `.svg` are rendered by the public mermaid.ink service.
+
 ## Logging
 
 StreamGraph is silent by default. To print its logs as colored JSON:

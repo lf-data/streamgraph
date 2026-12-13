@@ -55,6 +55,7 @@ from colorama import init, Fore, Style
 from .components import Layer, Node, Chain, node
 from .conditional_nodes import IfNode, LoopNode, ifnode, loopnode
 from .schema import Tool, Toolkit, ToolInputError, input_schema
+from .tracing import Trace, trace
 
 
 __author__ = "Francesco Lorè"
@@ -276,4 +277,6 @@ __all__ = [
     "Toolkit",
     "ToolInputError",
     "input_schema",
+    "trace",
+    "Trace",
 ]

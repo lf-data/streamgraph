@@ -207,3 +207,18 @@ def test_show_returns_mermaid():
     text = (inc >> [double, inc] >> total).show()
     assert text.startswith("flowchart TB;")
     assert "inc" in text and "double" in text and "total" in text
+
+
+def test_save_offline_formats(tmp_path):
+    """Diagrams are saved as Mermaid, Markdown and HTML without network."""
+    chain = (inc >> [double, inc] >> total) | "demo"
+    chain.save(str(tmp_path / "d.mmd"))
+    chain.save(str(tmp_path / "d.md"))
+    chain.save(str(tmp_path / "d.html"))
+    mmd = (tmp_path / "d.mmd").read_text()
+    assert mmd.startswith("flowchart TB;")
+    assert (tmp_path / "d.md").read_text().startswith("```mermaid\n")
+    page = (tmp_path / "d.html").read_text()
+    assert "<title>demo</title>" in page and "flowchart TB;" in page
+    with pytest.raises(ValueError):
+        chain.save(str(tmp_path / "d.pdf"))

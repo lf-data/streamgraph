@@ -30,11 +30,17 @@ Utility Functions:
 import logging
 import json
 import base64
+import asyncio
+import contextvars
 import copy
+import inspect
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, Union
-import requests
+import html
+import os
+import urllib.error
+import urllib.request
 from .utils import (
     _input_args,
     _is_positional_or_keyword,
@@ -44,6 +50,7 @@ from .utils import (
     _deprecated_method,
 )
 from .utils import Callable, List, Dict, Tuple, CSS_MERMAID
+from .tracing import _span, _record_output
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +83,76 @@ def _reset_id(nodes: Union[List, Dict, Tuple]) -> Union[List, Dict, Tuple]:
     if isinstance(nodes, dict):
         return {key: value._clone() for key, value in nodes.items()}
     return [item._clone() for item in nodes]
+
+
+_MERMAID_JS = (
+    "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
+)
+_MERMAID_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+</head>
+<body>
+<pre class="mermaid">
+{diagram}
+</pre>
+<script type="module">
+import mermaid from "{script}";
+mermaid.initialize({{ startOnLoad: true }});
+</script>
+</body>
+</html>
+"""
+
+
+def _spread(value: Any) -> Tuple[tuple, dict]:
+    """Turn a node result into the arguments of the next node.
+
+    Lists and tuples become positional arguments, dicts become keyword
+    arguments and any other value becomes the single positional argument.
+    """
+    if isinstance(value, (list, tuple)):
+        return tuple(value), {}
+    if isinstance(value, dict):
+        return (), value
+    return (value,), {}
+
+
+async def _await(awaitable: Any) -> Any:
+    """Await an awaitable (helper for `asyncio.run`)."""
+    return await awaitable
+
+
+def _resolve(value: Any) -> Any:
+    """Run a coroutine returned by an async function called synchronously.
+
+    Raises:
+        RuntimeError: If called from inside a running event loop, where
+            ``await obj.acall(...)`` must be used instead.
+    """
+    if not inspect.isawaitable(value):
+        return value
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_await(value))
+    if inspect.iscoroutine(value):
+        value.close()
+    raise RuntimeError(
+        "This chain contains async nodes and is running inside an event "
+        "loop: use 'await chain.acall(...)' instead of 'chain(...)'"
+    )
+
+
+def _is_async_callable(func: Any) -> bool:
+    """Return True for ``async def`` functions and async callables."""
+    if inspect.iscoroutinefunction(func):
+        return True
+    if inspect.isroutine(func):
+        return False
+    return inspect.iscoroutinefunction(type(func).__call__)
 
 
 def _record_failure(exc: BaseException, failed: "Base") -> None:
@@ -415,6 +492,18 @@ class Base:
             clone._nodes = _reset_id(self._nodes)
         return clone
 
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute asynchronously (default: run the sync call in a thread).
+
+        Args:
+            *args: Positional arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Any: The result.
+        """
+        return await asyncio.to_thread(self, *args, **kwargs)
+
     def as_tool(
         self, name: Optional[str] = None, description: Optional[str] = None
     ) -> Any:
@@ -603,96 +692,134 @@ class Chain(Base):
     def __call__(self, *args, **kwargs) -> Any:
         """Execute the chain by sequentially calling each node.
 
+        The result of each node becomes the input of the next one: lists
+        and tuples are passed as positional arguments, dicts as keyword
+        arguments, anything else as the single argument.
+
         Args:
             *args: Positional arguments to pass to the first node.
             **kwargs: Keyword arguments to pass to the first node.
 
         Returns:
             Any: The output of the last node in the chain.
-
-        Raises:
-            Exception: If an error occurs during the
-            execution of any node in the chain.
         """
-        try:
-            logger.info(
-                "Start Chain", extra={"id": self.id, "name_class": self.name}
-            )
-            x = None
-            for i, node_run in enumerate(self._nodes):
-                if i == 0:
-                    x = node_run(*args, **kwargs)
-                else:
-                    if isinstance(x, (list, tuple)):
-                        x = node_run(*x)
-                    elif isinstance(x, dict):
-                        x = node_run(**x)
-                    else:
-                        x = node_run(x)
-            logger.info(
-                "End Chain", extra={"id": self.id, "name_class": self.name}
-            )
-            return x
-        except Exception as e:
-            _record_failure(e, self)
-            raise
+        with _span(self, args, kwargs) as span:
+            try:
+                logger.info(
+                    "Start Chain",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                x = self._nodes[0](*args, **kwargs)
+                for node_run in self._nodes[1:]:
+                    next_args, next_kwargs = _spread(x)
+                    x = node_run(*next_args, **next_kwargs)
+                logger.info(
+                    "End Chain",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, x)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
+
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute the chain asynchronously.
+
+        Async nodes are awaited, sync nodes run in worker threads, so the
+        event loop is never blocked.
+
+        Args:
+            *args: Positional arguments to pass to the first node.
+            **kwargs: Keyword arguments to pass to the first node.
+
+        Returns:
+            Any: The output of the last node in the chain.
+        """
+        with _span(self, args, kwargs) as span:
+            try:
+                logger.info(
+                    "Start Chain",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                x = await self._nodes[0].acall(*args, **kwargs)
+                for node_run in self._nodes[1:]:
+                    next_args, next_kwargs = _spread(x)
+                    x = await node_run.acall(*next_args, **next_kwargs)
+                logger.info(
+                    "End Chain",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, x)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
     @_deprecated_method(msg="This method is replace by 'save' method.")
     def view(self, path: str, direction: str = "TB") -> None:
-        """Save a visual representation of the chain using Mermaid.
+        """Save the chain diagram (deprecated alias of `save`).
 
         Args:
-            path (str): The file path where the PNG image will be saved.
-            direction (str): The direction of the flowchart
-            ('TB' for top-bottom, 'LR' for left-right).
-
-        Raises:
-            Exception: If the image generation fails.
+            path (str): The file path.
+            direction (str): ``TB`` (top-bottom) or ``LR`` (left-right).
         """
-        mg = "\n".join(_create_mermaid(self._nodes)[1])
-        mg = f"flowchart {direction};\n" + mg + CSS_MERMAID
-        graphbytes = mg.encode("utf8")
-        base64_bytes = base64.urlsafe_b64encode(graphbytes)
-        base64_string = base64_bytes.decode("ascii")
-        response = requests.get(
-            "https://mermaid.ink/img/" + base64_string, timeout=10
-        )
-        if response.status_code == 200:
-            with open(path, "wb") as file:
-                file.write(response.content)
-        else:
-            print(
-                f"Failed to generate PNG image."
-                f"Status code: {response.status_code}"
-            )
+        self.save(path, direction=direction)
 
     def save(self, path: str, direction: str = "TB") -> None:
-        """Save a visual representation of the chain using Mermaid.
+        """Save a diagram of the chain; the format follows the extension.
+
+        - ``.mmd`` / ``.mermaid``: the Mermaid source (offline).
+        - ``.md``: a Markdown file with a ``mermaid`` code block, rendered
+          by GitHub and most editors (offline).
+        - ``.html``: a standalone page that renders the diagram in the
+          browser with mermaid.js (offline to create; the page loads
+          mermaid.js from a CDN when opened).
+        - ``.png`` / ``.svg``: rendered by the public mermaid.ink service,
+          which receives the diagram source (requires network).
 
         Args:
-            path (str): The file path where the PNG image will be saved.
-            direction (str): The direction of the flowchart
-            ('TB' for top-bottom, 'LR' for left-right).
+            path (str): The file path.
+            direction (str): ``TB`` (top-bottom) or ``LR`` (left-right).
 
         Raises:
-            Exception: If the image generation fails.
+            ValueError: For an unsupported extension.
+            RuntimeError: If mermaid.ink cannot render the image.
         """
-        mg = "\n".join(_create_mermaid(self._nodes)[1])
-        mg = f"flowchart {direction};\n{mg}{CSS_MERMAID}"
-        graphbytes = mg.encode("utf8")
-        base64_bytes = base64.urlsafe_b64encode(graphbytes)
-        base64_string = base64_bytes.decode("ascii")
-        response = requests.get(
-            "https://mermaid.ink/img/" + base64_string, timeout=10
-        )
-        if response.status_code == 200:
-            with open(path, "wb") as file:
-                file.write(response.content)
-        else:
-            print(
-                f"Failed to generate PNG image. "
-                f"Status code: {response.status_code}"
+        diagram = self.show(direction=direction)
+        extension = os.path.splitext(path)[1].lower()
+        if extension in (".mmd", ".mermaid"):
+            content = diagram
+        elif extension == ".md":
+            content = f"```mermaid\n{diagram}\n```\n"
+        elif extension == ".html":
+            content = _MERMAID_HTML.format(
+                title=html.escape(self.name),
+                diagram=html.escape(diagram),
+                script=_MERMAID_JS,
             )
+        elif extension in (".png", ".svg"):
+            encoded = base64.urlsafe_b64encode(diagram.encode("utf8"))
+            kind = "img" if extension == ".png" else "svg"
+            url = f"https://mermaid.ink/{kind}/{encoded.decode('ascii')}"
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "streamgraph"}
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    data = response.read()
+            except (urllib.error.URLError, OSError) as exc:
+                raise RuntimeError(
+                    f"mermaid.ink could not render the diagram: {exc}. "
+                    "Save as .md, .mmd or .html to work offline."
+                ) from exc
+            with open(path, "wb") as file:
+                file.write(data)
+            return
+        else:
+            raise ValueError(
+                "Unsupported extension; use .mmd, .md, .html, .png or .svg"
+            )
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(content)
 
     def show(self, direction: str = "TB") -> str:
         """Generate a visual representation of the chain using Mermaid.
@@ -880,8 +1007,20 @@ class Layer(Base):
             chain = Chain(nodes=[self, other])
         return chain
 
+    def _members(self) -> List[Base]:
+        """Return the nodes of the layer in order."""
+        if self._is_dict:
+            return list(self._nodes.values())
+        return list(self._nodes)
+
+    def _collect(self, output: List[Any]) -> Any:
+        """Shape the outputs as a list or a dict like the nodes."""
+        if self._is_dict:
+            return dict(zip(self._nodes.keys(), output))
+        return output
+
     def __call__(self, *args, **kwargs) -> Any:
-        """Execute the layer by running its nodes in parallel.
+        """Execute the layer by running its nodes in parallel threads.
 
         Args:
             *args: Positional arguments to pass to each node.
@@ -890,40 +1029,67 @@ class Layer(Base):
         Returns:
             Any: A dictionary or list of the outputs from
             each node in the layer, depending on how nodes are stored.
-
-        Raises:
-            Exception: If an error occurs during
-            the execution of any node in the layer.
         """
-        try:
-            logger.info(
-                "Start Layer", extra={"id": self.id, "name_class": self.name}
-            )
-            if self._is_dict:
-                keys = list(self._nodes.keys())
-                members = list(self._nodes.values())
-            else:
-                members = list(self._nodes)
-            executor = self._get_executor()
-            futures = [
-                executor.submit(member, *args, **kwargs)
-                for member in members[1:]
-            ]
+        with _span(self, args, kwargs) as span:
             try:
-                first = members[0](*args, **kwargs)
-            except BaseException:
-                for future in futures:
-                    future.cancel()
+                logger.info(
+                    "Start Layer",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                members = self._members()
+                executor = self._get_executor()
+                futures = [
+                    executor.submit(
+                        contextvars.copy_context().run,
+                        member,
+                        *args,
+                        **kwargs,
+                    )
+                    for member in members[1:]
+                ]
+                try:
+                    first = members[0](*args, **kwargs)
+                except BaseException:
+                    for future in futures:
+                        future.cancel()
+                    raise
+                output = [first] + [future.result() for future in futures]
+                logger.info(
+                    "End Layer",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, self._collect(output))
+            except Exception as e:
+                _record_failure(e, self)
                 raise
-            output = [first] + [future.result() for future in futures]
-            res = dict(zip(keys, output)) if self._is_dict else output
-            logger.info(
-                "End Layer", extra={"id": self.id, "name_class": self.name}
-            )
-            return res
-        except Exception as e:
-            _record_failure(e, self)
-            raise
+
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute the layer's nodes concurrently with asyncio.
+
+        Args:
+            *args: Positional arguments to pass to each node.
+            **kwargs: Keyword arguments to pass to each node.
+
+        Returns:
+            Any: A dictionary or list of the outputs.
+        """
+        with _span(self, args, kwargs) as span:
+            try:
+                logger.info(
+                    "Start Layer",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                output = await asyncio.gather(
+                    *(m.acall(*args, **kwargs) for m in self._members())
+                )
+                logger.info(
+                    "End Layer",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, self._collect(list(output)))
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
     def __repr__(self) -> str:
         """Return a string representation of the layer.
@@ -989,6 +1155,7 @@ class Node(Base):
         self.description = _get_docs(func)
         self.args = _get_args(func)
         self.func = func
+        self.is_async = _is_async_callable(func)
         self.id = self.name + str(next(counter))
         self._node_type = "Node"
 
@@ -1010,8 +1177,18 @@ class Node(Base):
             chain = Chain(nodes=[self, other])
         return chain
 
+    def _bind(self, args: tuple, kwargs: dict) -> Tuple[tuple, dict]:
+        """Select the arguments the wrapped function accepts."""
+        if not self.positional_or_keyword:
+            return (), _input_args(args, kwargs, node_args=self.args)
+        return args, kwargs
+
     def __call__(self, *args, **kwargs) -> Any:
-        """Execute the function associated with the node.
+        """Execute the node's function with the provided arguments.
+
+        Arguments the function does not declare are dropped. An ``async``
+        function is run to completion with ``asyncio.run`` when no event
+        loop is running; inside a loop, use ``await node.acall(...)``.
 
         Args:
             *args: Positional arguments to pass to the function.
@@ -1019,33 +1196,60 @@ class Node(Base):
 
         Returns:
             Any: The result of the function execution.
-
-        Raises:
-            Exception: If an error occurs during the function execution.
         """
-        try:
-            logger.debug(
-                "Start Node", extra={"id": self.id, "name_class": self.name}
-            )
-
-            if not self.positional_or_keyword:
+        with _span(self, args, kwargs) as span:
+            try:
                 logger.debug(
-                    "Select input args",
+                    "Start Node",
                     extra={"id": self.id, "name_class": self.name},
                 )
-                inp_args = _input_args(args, kwargs, node_args=self.args)
+                call_args, call_kwargs = self._bind(args, kwargs)
+                result = _resolve(self.func(*call_args, **call_kwargs))
                 logger.debug(
-                    "End Node", extra={"id": self.id, "name_class": self.name}
+                    "End Node",
+                    extra={"id": self.id, "name_class": self.name},
                 )
-                return self.func(**inp_args)
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
-            logger.debug(
-                "End Node", extra={"id": self.id, "name_class": self.name}
-            )
-            return self.func(*args, **kwargs)
-        except Exception as e:
-            _record_failure(e, self)
-            raise
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute the node asynchronously.
+
+        ``async`` functions are awaited; regular functions run in a worker
+        thread so they cannot block the event loop.
+
+        Args:
+            *args: Positional arguments to pass to the function.
+            **kwargs: Keyword arguments to pass to the function.
+
+        Returns:
+            Any: The result of the function execution.
+        """
+        with _span(self, args, kwargs) as span:
+            try:
+                logger.debug(
+                    "Start Node",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                call_args, call_kwargs = self._bind(args, kwargs)
+                if self.is_async:
+                    result = await self.func(*call_args, **call_kwargs)
+                else:
+                    result = await asyncio.to_thread(
+                        self.func, *call_args, **call_kwargs
+                    )
+                    if inspect.isawaitable(result):
+                        result = await result
+                logger.debug(
+                    "End Node",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
     def __repr__(self) -> str:
         """Return a string representation of the node.

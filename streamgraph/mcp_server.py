@@ -64,10 +64,12 @@ def build_server(
 ) -> "Server":
     """Build an MCP server whose tools run StreamGraph chains.
 
-    Each call runs in a worker thread, so slow chains do not block the
-    server. Errors are returned to the client as tool errors
-    (``isError``) naming the node that failed, so the model can fix its
-    arguments or try something else instead of the session breaking.
+    Calls use the async path (`acall`): async nodes are awaited and
+    sync nodes run in worker threads, so slow chains never block the
+    server and several calls can run at once. Errors are returned to the
+    client as tool errors (``isError``) naming the node that failed, so
+    the model can fix its arguments or try something else instead of the
+    session breaking.
 
     Args:
         tools (Union[Toolkit, Sequence[Union[Base, Tool]]]): Nodes,
@@ -89,9 +91,7 @@ def build_server(
 
     async def call_tool(ctx, params) -> "types.CallToolResult":
         try:
-            result = await anyio.to_thread.run_sync(
-                kit.call, params.name, params.arguments
-            )
+            result = await kit.acall(params.name, params.arguments)
         except Exception as exc:  # noqa: BLE001 - reported to the model
             return types.CallToolResult(
                 content=[types.TextContent(text=describe_error(exc))],
