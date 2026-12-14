@@ -167,16 +167,22 @@ def _load_model(model: Any, model_kwargs: Dict[str, Any]) -> Any:
 def _structured_target(output_schema: Any) -> Any:
     """Turn ``output_schema`` into something LangChain accepts.
 
-    JSON Schema dicts, TypedDicts and pydantic models are passed through
-    (a dict gets a default ``title``, which some providers require);
-    dataclasses, enums and other annotations become a JSON Schema.
+    JSON Schema dicts, TypedDicts, dataclasses and pydantic models are
+    passed through (a dict gets a default ``title``, which some providers
+    require); the agent validates the answer against the class. Enums and
+    other annotations become a JSON Schema.
     """
     if isinstance(output_schema, dict):
         schema = dict(output_schema)
         schema.setdefault("title", "output")
         return schema
-    if hasattr(output_schema, "model_json_schema") or hasattr(
-        output_schema, "__required_keys__"
+    if (
+        hasattr(output_schema, "model_json_schema")
+        or hasattr(output_schema, "__required_keys__")
+        or (
+            inspect.isclass(output_schema)
+            and dataclasses.is_dataclass(output_schema)
+        )
     ):
         return output_schema
     schema = _type_schema(output_schema)
