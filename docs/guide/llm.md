@@ -49,6 +49,11 @@ extract = llm_node("Extract the people: {text}", model, output_schema=People)
 `output_schema` accepts a dataclass, `TypedDict`, pydantic model or JSON
 Schema; the result is a plain dict.
 
+!!! note
+    Before Python 3.12 use `typing_extensions.TypedDict`, not
+    `typing.TypedDict`: pydantic, which LangChain uses to validate the
+    answer, rejects the latter.
+
 ## Both together
 
 ```python

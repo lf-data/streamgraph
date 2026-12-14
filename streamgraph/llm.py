@@ -281,7 +281,8 @@ def llm_node(
         system (Optional[str]): An optional system prompt.
         output_schema (Union[None, Dict[str, Any], type]): Return parsed
             data matching this schema instead of text. Accepts a JSON
-            Schema dict, a pydantic model, a TypedDict or a dataclass;
+            Schema dict, a pydantic model, a TypedDict (from
+            ``typing_extensions`` before Python 3.12) or a dataclass;
             results are plain dicts.
         tools (Union[None, Toolkit, Sequence]): Nodes, chains, `Tool`
             objects or a `Toolkit` the model may call. Tool errors are

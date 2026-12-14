@@ -7,9 +7,10 @@ Run it with ``uv run python examples/12_llm_structured.py``.
 """
 
 import dataclasses
-from typing import List, TypedDict
+from typing import List
 
 from _env import require_key
+from typing_extensions import TypedDict  # pydantic needs it before Python 3.12
 
 from streamgraph import node
 from streamgraph.llm import llm_node

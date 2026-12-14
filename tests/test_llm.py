@@ -2,7 +2,7 @@
 
 import asyncio
 import dataclasses
-from typing import TypedDict
+from typing_extensions import TypedDict
 
 import pytest
 
