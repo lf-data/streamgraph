@@ -727,6 +727,19 @@ class Toolkit:
         self._tools[tool.name] = tool
         return tool
 
+    def remove(self, name: str) -> Tool:
+        """Remove and return a tool by name.
+
+        Raises:
+            ToolInputError: If there is no tool with that name.
+        """
+        self._get(name)
+        return self._tools.pop(name)
+
+    def __contains__(self, name: object) -> bool:
+        """Return True if a tool with this name exists."""
+        return name in self._tools
+
     def __iter__(self):
         """Iterate over the tools."""
         return iter(self._tools.values())

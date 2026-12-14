@@ -1,0 +1,3 @@
+# streamgraph.schema
+
+::: streamgraph.schema

@@ -1,6 +1,30 @@
 # StreamGraph
 
+[![Tests](https://github.com/lf-data/streamgraph/actions/workflows/tests.yml/badge.svg)](https://github.com/lf-data/streamgraph/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/streamgraph-python)](https://pypi.org/project/streamgraph-python/)
+[![Python](https://img.shields.io/pypi/pyversions/streamgraph-python)](https://pypi.org/project/streamgraph-python/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 StreamGraph is a Python library designed for creating and managing chains of function nodes. This library provides an easy-to-use framework for chaining together functions, layers, and complex processing chains, enabling parallel processing and modular code organization.
+
+**Documentation:** <https://lf-data.github.io/streamgraph/>
+
+## Quick start
+
+```python
+from streamgraph import node
+
+@node
+def clean(text: str) -> str:
+    return text.strip().lower()
+
+@node
+def count(text: str) -> int:
+    return len(text.split())
+
+pipeline = clean >> count
+pipeline("  Hello streamgraph world ")   # 3
+```
 
 ## Features
 
@@ -12,6 +36,10 @@ StreamGraph is a Python library designed for creating and managing chains of fun
 - **Flexible Chain Operations**: Use `>>` and `<<` operators to create complex chains and systems.
 - **AI tools**: Export any chain as a tool for Claude, OpenAI or an MCP server, with a JSON Schema built from type hints and docstrings.
 - **Async and tracing**: `await chain.acall(...)` and `with trace():` for per-node timings and errors.
+- **Resilient nodes**: `retries`, `backoff`, `timeout` and `cache` on any node, and layers that keep going when one branch fails.
+- **MCP over HTTP**: `serve(..., transport="http")` with bearer tokens, host checks and TLS required off localhost.
+- **LLM agents**: `llm_node(..., tools=[...])` lets a model call your nodes and chains in a tool loop.
+- **Streaming**: follow a run step by step with `stream()` and `astream()`.
 - **Typed**: ships `py.typed` for mypy and IDEs.
 
 ## Installation
@@ -263,6 +291,26 @@ Add it to an MCP client (for example Claude Desktop or Claude Code) as a
 stdio server that runs `python path/to/server.py`. Errors are returned to
 the model as tool errors that name the node that failed.
 
+The server also lets the model **build its own pipelines** from the
+registered nodes and chains (`serve(..., compose=False)` turns this off):
+
+- `run_pipeline` assembles and runs a pipeline once,
+- `create_pipeline` saves it as a new tool, `delete_pipeline` removes it.
+
+```json
+{"sequence": [
+  "words",
+  {"parallel": {"stats": "stats", "longest": "longest_word"}},
+  {"if": "is_long", "then": "summarize", "else": "echo"}
+]}
+```
+
+A pipeline is a tool name, a `sequence`, a `parallel` (list or dict),
+an `if` / `then` / `else` or a `loop` / `until` (with `max_iterations`),
+nested as needed. Conditions are registered nodes that return a boolean.
+The same format works in Python with
+`streamgraph.compose.build_pipeline(spec, toolkit)`.
+
 ### With any tool-calling API
 
 ```python
@@ -306,6 +354,43 @@ the node, so the chain gets a correct tool schema too. Pass
 `output_schema=` (a JSON Schema, dataclass, TypedDict or pydantic model)
 to get parsed data back through the model's structured output.
 
+### Let the model use your nodes as tools
+
+```python
+@node()
+def search_docs(query: str) -> list:
+    """Search the documentation."""
+    ...
+
+assistant = llm_node(
+    "Answer using the tools when useful: {question}",
+    model="anthropic:claude-opus-5-5",
+    name="assistant",
+    tools=[search_docs, (fetch >> summarize) | "read_page"],
+    max_steps=8,
+)
+assistant("How do I enable logging?")
+```
+
+`llm_node` runs LangChain's `create_agent`: the model calls the tools it
+needs, gets the results (a tool that raises is reported to the model so it
+can retry with other arguments) and repeats until it answers. Nodes and
+chains are tools exactly as in the MCP section: the schema comes from the
+type hints and docstring, and chains need a name. The model must support
+tool calling. After `max_steps` model calls it raises `LLMToolLoopError`.
+
+Tools and `output_schema` work together: the model can use the tools and
+still return data that matches the schema.
+
+```python
+report = llm_node(
+    "Research {topic}",
+    model="anthropic:claude-opus-5-5",
+    tools=[search_docs],
+    output_schema=Report,       # dataclass, TypedDict, pydantic or JSON Schema
+)
+```
+
 ## Async execution
 
 Nodes can wrap `async def` functions. Use `await chain.acall(...)`:
@@ -337,6 +422,44 @@ print(t.summary())   # indented tree with durations and errors
 t.to_dict()          # JSON-compatible spans
 ```
 
+## Retries, timeouts and caching
+
+```python
+from streamgraph import node, Layer
+
+@node(retries=3, backoff=0.5, timeout=10)   # 4 attempts, 0.5 s, 1 s, 2 s apart
+def call_api(url: str) -> dict: ...
+
+@node(cache=True)                            # remembers the last 128 results
+def lookup(key: str) -> str: ...
+
+# One failing branch does not lose the others: its exception is returned
+# in its place instead of being raised.
+Layer({"a": source_a, "b": source_b}, on_error="collect")
+```
+
+`timeout` raises `NodeTimeoutError`; a synchronous function cannot be
+stopped, so its thread finishes in the background. `retry_on=` limits
+retries to some exception types, `lookup.cache_clear()` empties the cache.
+`llm_node` accepts `retries`, `backoff` and `timeout` too.
+
+## Streaming
+
+```python
+for event in chain.stream(10):                 # or: async for ... in chain.astream(10)
+    print(event["event"], event.get("name"))   # start / end / error ... / result
+```
+
+Every node, chain and layer emits `start`, `end` (with its `output`) and
+`error` events, followed by a final `result` event. Events of one run share
+a `run_id`, the same value that logs carry as `trace_id`.
+
+## Checking a chain before running it
+
+`chain.validate()` returns the problems that type hints make certain, for
+example a node returning an `int` that feeds a node needing two arguments;
+`chain.validate(strict=True)` raises instead.
+
 ## Loops with a safety limit
 
 ```python
@@ -362,8 +485,21 @@ streamgraph.enable_logging(logging.DEBUG)
 
 ## Examples and changes
 
-- [`examples/mcp_text_tools.py`](examples/mcp_text_tools.py): a complete MCP server.
+- [`examples/`](examples/README.md): 14 runnable scripts covering every feature (chains, layers, async, tools, MCP, LLM nodes).
+- [Documentation](https://lf-data.github.io/streamgraph/): user guide and API reference.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each version.
+
+## Development
+
+The project uses [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync --all-extras            # create .venv with everything installed
+uv run pytest --cov=streamgraph # tests and coverage
+uv run mypy                     # type check
+uv run black . -l 79 && uv run flake8
+uv run pre-commit install       # run the checks before each commit
+```
 
 ## Contributing
 
@@ -372,3 +508,15 @@ Contributions are welcome! Please submit a pull request or open an issue to disc
 ## License
 
 This project is licensed under the MIT License. See the LICENSE file for details.
+
+## Live tests
+
+`tests/integration` calls real providers. Copy `.env.example` to `.env`,
+fill in your keys and run:
+
+```bash
+uv run pytest -m integration
+```
+
+Tests whose provider is not configured are skipped; a normal `pytest`
+never runs them.

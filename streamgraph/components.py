@@ -34,9 +34,23 @@ import asyncio
 import contextvars
 import copy
 import inspect
+import queue
+import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional, TypeVar, Union
+import time
+import typing
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait
+from typing import (
+    Any,
+    AsyncIterator,
+    Iterator,
+    Optional,
+    Type,
+    TypeVar,
+    Union,
+    overload,
+)
 import html
 import os
 import urllib.error
@@ -50,7 +64,7 @@ from .utils import (
     _deprecated_method,
 )
 from .utils import Callable, List, Dict, Tuple, CSS_MERMAID
-from .tracing import _span, _record_output
+from .tracing import _span, _record_output, _SINK
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +163,44 @@ def _resolve(value: Any) -> Any:
     )
 
 
+_SCALARS = (int, float, str, bool, bytes)
+
+
+def _provided_count(obj: Any) -> Optional[int]:
+    """How many positional arguments a node hands over, if certain."""
+    if not isinstance(obj, Node):
+        return None
+    try:
+        hint = typing.get_type_hints(obj.func).get("return")
+    except Exception:
+        return None
+    if hint in _SCALARS:
+        return 1
+    if typing.get_origin(hint) is tuple:
+        items = typing.get_args(hint)
+        if items and Ellipsis not in items:
+            return len(items)
+    return None
+
+
+def _required_count(obj: Any) -> Optional[int]:
+    """How many positional arguments a node needs, if it is known."""
+    if not isinstance(obj, Node):
+        return None
+    try:
+        parameters = inspect.signature(obj.func).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    if any(p.kind is p.VAR_POSITIONAL for p in parameters):
+        return None
+    return sum(
+        1
+        for p in parameters
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        and p.default is p.empty
+    )
+
+
 def _is_async_callable(func: Any) -> bool:
     """Return True for ``async def`` functions and async callables."""
     if inspect.iscoroutinefunction(func):
@@ -156,6 +208,44 @@ def _is_async_callable(func: Any) -> bool:
     if inspect.isroutine(func):
         return False
     return inspect.iscoroutinefunction(type(func).__call__)
+
+
+class NodeTimeoutError(TimeoutError):
+    """Raised when a node runs longer than its ``timeout``.
+
+    A synchronous function cannot be interrupted: its thread is left to
+    finish in the background while the caller moves on.
+    """
+
+
+def _run_with_timeout(func: Callable[[], Any], timeout: float, name: str):
+    """Run ``func`` in a worker thread and give up after ``timeout`` s."""
+    context = contextvars.copy_context()
+    executor = ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="streamgraph-timeout"
+    )
+    try:
+        future = executor.submit(context.run, func)
+        done, _ = wait([future], timeout=timeout)
+        if not done:
+            raise NodeTimeoutError(
+                f"Node '{name}' timed out after {timeout} seconds"
+            )
+        return future.result()
+    finally:
+        executor.shutdown(wait=False)
+
+
+async def _await_with_timeout(coro: Any, timeout: float, name: str) -> Any:
+    """Await ``coro`` and cancel it after ``timeout`` seconds."""
+    task = asyncio.ensure_future(coro)
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if not done:
+        task.cancel()
+        raise NodeTimeoutError(
+            f"Node '{name}' timed out after {timeout} seconds"
+        )
+    return task.result()
 
 
 def _record_failure(exc: BaseException, failed: "Base") -> None:
@@ -178,6 +268,8 @@ def _record_failure(exc: BaseException, failed: "Base") -> None:
         exc.streamgraph_node_id = failed.id  # type: ignore[attr-defined]
     except AttributeError:  # exceptions with __slots__
         pass
+    if sys.version_info >= (3, 11):
+        exc.add_note(f"StreamGraph: raised in {failed.name} ({failed.id})")
     logger.error(
         "%s: %s",
         type(exc).__name__,
@@ -382,11 +474,11 @@ def _check_input_node(inputs: Union[List, Tuple, Dict, "Base"]) -> None:
 
     Args:
         inputs (Union[List, Tuple, Dict, "Base"]): The input to be checked,
-        which can be a single `Base` instance or a nested structure.
+            which can be a single `Base` instance or a nested structure.
 
     Raises:
         TypeError: If any element in the input is not an instance of `Base`
-        or a collection containing only `Base` instances.
+            or a collection containing only `Base` instances.
     """
     if isinstance(inputs, (list, tuple, dict)):
         for inp in inputs:
@@ -412,7 +504,7 @@ def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
 
     Args:
         inputs (Union[List, Tuple, Dict, "Base"]): The input to
-        be converted, which can be a nested structure or a `Base` instance.
+            be converted, which can be a nested structure or a `Base` instance.
 
     Returns:
         Any: A `Layer` containing the converted nodes if
@@ -431,19 +523,67 @@ def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
     return Layer(inputs)
 
 
-def node() -> Callable[[Callable[..., Any]], "Node"]:
+@overload
+def node(func: Callable[..., Any]) -> "Node": ...
+
+
+@overload
+def node(
+    func: None = None,
+    *,
+    retries: int = 0,
+    backoff: float = 0.0,
+    timeout: Optional[float] = None,
+    cache: Union[bool, int] = False,
+    retry_on: Union[Type[BaseException], Tuple[Type[BaseException], ...]] = (
+        Exception
+    ),
+) -> Callable[[Callable[..., Any]], "Node"]: ...
+
+
+def node(
+    func: Optional[Callable[..., Any]] = None,
+    *,
+    retries: int = 0,
+    backoff: float = 0.0,
+    timeout: Optional[float] = None,
+    cache: Union[bool, int] = False,
+    retry_on: Union[Type[BaseException], Tuple[Type[BaseException], ...]] = (
+        Exception
+    ),
+) -> Any:
     """Create a `Node` instance.
 
-    This function wraps a callable function into a `Node`.
+    Works as ``@node``, ``@node()`` and ``@node(retries=3, timeout=10)``.
+
+    Args:
+        func (Optional[Callable]): The function, when used as ``@node``.
+        retries (int): Extra attempts after a failure (0 = no retry).
+        backoff (float): Seconds to wait before the first retry; doubled
+            on each following one.
+        timeout (Optional[float]): Seconds after which the call fails with
+            `NodeTimeoutError`, for each attempt.
+        cache (Union[bool, int]): Remember results by arguments: ``True``
+            keeps the last 128, an int sets the size. The arguments must
+            be hashable; others are called without caching.
+        retry_on: Exception class (or tuple) that triggers a retry.
 
     Returns:
-        Callable: A function that takes a callable `func`
-        and returns a `Node` instance.
+        Union[Node, Callable]: The node, or a decorator that builds it.
     """
 
-    def run_node(func: Callable) -> Node:
-        return Node(func)
+    def run_node(function: Callable) -> Node:
+        return Node(
+            function,
+            retries=retries,
+            backoff=backoff,
+            timeout=timeout,
+            cache=cache,
+            retry_on=retry_on,
+        )
 
+    if func is not None:
+        return run_node(func)
     return run_node
 
 
@@ -482,7 +622,7 @@ class Base:
 
         Raises:
             NotImplementedError: If the method is
-            not implemented by a subclass.
+                not implemented by a subclass.
 
         Returns:
             Base: The new chain with the added node.
@@ -519,6 +659,92 @@ class Base:
             Any: The result.
         """
         return await asyncio.to_thread(self, *args, **kwargs)
+
+    async def astream(
+        self, *args: Any, **kwargs: Any
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Run asynchronously and yield an event as each step progresses.
+
+        Events are dicts with an ``event`` key: ``"start"``, ``"end"``
+        (with ``output``) and ``"error"`` (with ``error``) for every node,
+        chain and layer, each with ``kind``, ``name``, ``id`` and
+        ``run_id``; then a final ``"result"`` event with the ``output``.
+        If the execution fails, the exception is raised once the events
+        before it have been yielded.
+
+        Args:
+            *args: Positional arguments.
+            **kwargs: Keyword arguments.
+
+        Yields:
+            Dict[str, Any]: The events, in the order they happen.
+        """
+        loop = asyncio.get_running_loop()
+        events: "asyncio.Queue[Any]" = asyncio.Queue()
+        done = object()
+
+        def sink(event: Dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, event)
+
+        async def runner() -> None:
+            _SINK.set(sink)
+            try:
+                output = await self.acall(*args, **kwargs)
+                sink({"event": "result", "output": output})
+            finally:
+                sink(done)  # type: ignore[arg-type]
+
+        task = asyncio.ensure_future(runner())
+        try:
+            while True:
+                event = await events.get()
+                if event is done:
+                    break
+                yield event
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+
+    def stream(self, *args: Any, **kwargs: Any) -> Iterator[Dict[str, Any]]:
+        """Run in a background thread and yield events as they happen.
+
+        Same events as `astream`, for synchronous code.
+
+        Args:
+            *args: Positional arguments.
+            **kwargs: Keyword arguments.
+
+        Yields:
+            Dict[str, Any]: The events, in the order they happen.
+        """
+        events: "queue.Queue[Any]" = queue.Queue()
+        done = object()
+        failure: List[BaseException] = []
+        context = contextvars.copy_context()
+        context.run(_SINK.set, events.put)
+
+        def runner() -> None:
+            try:
+                output = self(*args, **kwargs)
+                events.put({"event": "result", "output": output})
+            except BaseException as exc:  # noqa: B036
+                failure.append(exc)
+            finally:
+                events.put(done)
+
+        thread = threading.Thread(
+            target=context.run, args=(runner,), daemon=True
+        )
+        thread.start()
+        while True:
+            event = events.get()
+            if event is done:
+                break
+            yield event
+        thread.join()
+        if failure:
+            raise failure[0]
 
     def as_tool(
         self, name: Optional[str] = None, description: Optional[str] = None
@@ -607,7 +833,7 @@ class Chain(Base):
     Attributes:
         _nodes (List[Base]): A list of nodes in the chain.
         name (str): The name of the chain. Automatically
-        generated if not provided.
+            generated if not provided.
         id (str): A unique identifier for the chain.
 
     Methods:
@@ -650,9 +876,9 @@ class Chain(Base):
 
         Args:
             nodes (List[Base]): A list of nodes to be included in the chain.
-            Must contain at least two nodes.
+                Must contain at least two nodes.
             name (Optional[str]): An optional name for the chain.
-            If not provided, a name will be generated.
+                If not provided, a name will be generated.
 
         Raises:
             AssertionError: If the number of nodes is less than two.
@@ -769,6 +995,39 @@ class Chain(Base):
                 _record_failure(e, self)
                 raise
 
+    def validate(self, strict: bool = False) -> List[str]:
+        """Check that each node can receive what the previous one returns.
+
+        Only what the type hints make certain is checked: a node that
+        returns a scalar (``int``, ``float``, ``str``, ``bool``,
+        ``bytes``) or a fixed-length ``Tuple[...]`` must feed a node
+        that does not need more positional arguments than that.
+        Everything else is left to run time.
+
+        Args:
+            strict (bool): Raise instead of returning the problems.
+
+        Returns:
+            List[str]: One message per problem found (empty if none).
+
+        Raises:
+            ValueError: If ``strict`` is True and a problem is found.
+        """
+        problems = []
+        for previous, following in zip(self._nodes, self._nodes[1:]):
+            provided = _provided_count(previous)
+            required = _required_count(following)
+            if provided is not None and required is not None:
+                if provided < required:
+                    problems.append(
+                        f"'{following.name}' needs {required} positional "
+                        f"argument(s) but '{previous.name}' returns "
+                        f"{provided}"
+                    )
+        if problems and strict:
+            raise ValueError("; ".join(problems))
+        return problems
+
     @_deprecated_method(msg="This method is replace by 'save' method.")
     def view(self, path: str, direction: str = "TB") -> None:
         """Save the chain diagram (deprecated alias of `save`).
@@ -841,7 +1100,7 @@ class Chain(Base):
 
         Args:
             direction (str): The direction of the flowchart
-            ('TB' for top-bottom, 'LR' for left-right).
+                ('TB' for top-bottom, 'LR' for left-right).
         """
         mg = "\n".join(_create_mermaid(self._nodes)[1])
         mg = f"flowchart {direction};\n{mg}{CSS_MERMAID}"
@@ -911,9 +1170,9 @@ class Layer(Base):
 
     Attributes:
         _nodes (Union[List[Base], Tuple[Base], Dict[str, Base]]): The nodes
-        within the layer.
+            within the layer.
         name (str): The name of the layer.
-        Automatically generated if not provided.
+            Automatically generated if not provided.
         _is_dict (bool): Indicates if the nodes are stored in a dictionary.
         id (str): A unique identifier for the layer.
 
@@ -938,19 +1197,27 @@ class Layer(Base):
         self,
         nodes: Union[List[Base], Tuple[Base], Dict[str, Base]],
         name: Optional[str] = None,
+        on_error: str = "raise",
     ) -> None:
         """Initialize a Layer instance.
 
         Args:
             nodes (Union[List[Base], Tuple[Base], Dict[str, Base]]): The nodes
-            to be included in the layer.
-            Must not contain other `Layer` instances.
+                to be included in the layer.
+                Must not contain other `Layer` instances.
             name (Optional[str]): An optional name for the layer.
-            If not provided, a name will be generated.
+                If not provided, a name will be generated.
+            on_error (str): ``"raise"`` (default) stops at the first
+                failure; ``"collect"`` lets the other nodes finish and puts the
+                exception in place of the result of the node that failed.
 
         Raises:
             AssertionError: If any of the nodes are instances of `Layer`.
+            ValueError: If ``on_error`` is not ``"raise"`` or ``"collect"``.
         """
+        if on_error not in ("raise", "collect"):
+            raise ValueError("on_error must be 'raise' or 'collect'")
+        self.on_error = on_error
         members = nodes.values() if isinstance(nodes, dict) else nodes
         assert not any(
             isinstance(member, Layer) for member in members
@@ -1029,6 +1296,26 @@ class Layer(Base):
             return list(self._nodes.values())
         return list(self._nodes)
 
+    def _guarded(self, member: Base, *args: Any, **kwargs: Any) -> Any:
+        """Run a member, returning its exception when collecting errors."""
+        try:
+            return member(*args, **kwargs)
+        except Exception as exc:
+            if self.on_error == "collect":
+                return exc
+            raise
+
+    async def _guarded_async(
+        self, member: Base, *args: Any, **kwargs: Any
+    ) -> Any:
+        """Await a member, returning its exception when collecting."""
+        try:
+            return await member.acall(*args, **kwargs)
+        except Exception as exc:
+            if self.on_error == "collect":
+                return exc
+            raise
+
     def _collect(self, output: List[Any]) -> Any:
         """Shape the outputs as a list or a dict like the nodes."""
         if self._is_dict:
@@ -1057,6 +1344,7 @@ class Layer(Base):
                 futures = [
                     executor.submit(
                         contextvars.copy_context().run,
+                        self._guarded,
                         member,
                         *args,
                         **kwargs,
@@ -1064,7 +1352,7 @@ class Layer(Base):
                     for member in members[1:]
                 ]
                 try:
-                    first = members[0](*args, **kwargs)
+                    first = self._guarded(members[0], *args, **kwargs)
                 except BaseException:
                     for future in futures:
                         future.cancel()
@@ -1096,7 +1384,10 @@ class Layer(Base):
                     extra={"id": self.id, "name_class": self.name},
                 )
                 output = await asyncio.gather(
-                    *(m.acall(*args, **kwargs) for m in self._members())
+                    *(
+                        self._guarded_async(m, *args, **kwargs)
+                        for m in self._members()
+                    )
                 )
                 logger.info(
                     "End Layer",
@@ -1127,7 +1418,7 @@ class Node(Base):
 
     Attributes:
         positional_or_keyword (bool): Indicates whether the function
-        accepts positional or keyword arguments.
+            accepts positional or keyword arguments.
         name (str): The name of the function.
         description (str): The documentation string of the function.
         args (List[str]): A list of argument names required by the function.
@@ -1150,19 +1441,40 @@ class Node(Base):
             ID, arguments, name, and description.
     """
 
-    def __init__(self, func: Callable) -> None:
+    def __init__(
+        self,
+        func: Callable,
+        *,
+        retries: int = 0,
+        backoff: float = 0.0,
+        timeout: Optional[float] = None,
+        cache: Union[bool, int] = False,
+        retry_on: Union[
+            Type[BaseException], Tuple[Type[BaseException], ...]
+        ] = Exception,
+    ) -> None:
         """Initialize a Node instance.
 
         Args:
             func (Callable): The function to be wrapped into a node.
+            retries (int): Extra attempts after a failure.
+            backoff (float): Seconds before the first retry, then doubled.
+            timeout (Optional[float]): Seconds allowed for each attempt.
+            cache (Union[bool, int]): Remember results by arguments
+                (``True`` keeps 128, an int sets the size).
+            retry_on: Exception class or tuple that triggers a retry.
+
+        Raises:
+            ValueError: If ``retries``, ``backoff`` or ``timeout`` are out
+                of range.
 
         Attributes:
             positional_or_keyword (bool): Whether the function
-            accepts positional or keyword arguments.
+                accepts positional or keyword arguments.
             name (str): The name of the function.
             description (str): The documentation string of the function.
             args (List[str]): The list of argument names required
-            by the function.
+                by the function.
             func (Callable): The callable function associated with the node.
             id (str): A unique identifier for the node.
         """
@@ -1174,6 +1486,127 @@ class Node(Base):
         self.is_async = _is_async_callable(func)
         self.id = self.name + str(next(counter))
         self._node_type = "Node"
+        if retries < 0 or backoff < 0:
+            raise ValueError("retries and backoff must not be negative")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        self.retries = retries
+        self.backoff = backoff
+        self.timeout = timeout
+        self.retry_on = (
+            tuple(retry_on) if isinstance(retry_on, tuple) else (retry_on,)
+        )
+        self._cache_size = (
+            128 if cache is True else 0 if cache is False else int(cache)
+        )
+        self._cache: "OrderedDict[Any, Any]" = OrderedDict()
+        self._cache_lock = threading.Lock()
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Drop the cache and its lock when copying or pickling."""
+        state = self.__dict__.copy()
+        state["_cache"] = OrderedDict()
+        state.pop("_cache_lock", None)
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore a node with an empty cache."""
+        self.__dict__.update(state)
+        self._cache_lock = threading.Lock()
+
+    def cache_clear(self) -> None:
+        """Forget every cached result."""
+        with self._cache_lock:
+            self._cache.clear()
+
+    def _cache_key(self, args: tuple, kwargs: dict) -> Any:
+        """Return a hashable key for the arguments, or None."""
+        if not self._cache_size:
+            return None
+        key = (args, tuple(sorted(kwargs.items())))
+        try:
+            hash(key)
+        except TypeError:
+            return None
+        return key
+
+    def _cache_lookup(self, key: Any) -> Tuple[bool, Any]:
+        """Return ``(found, value)`` and mark the entry as recent."""
+        with self._cache_lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return True, self._cache[key]
+        return False, None
+
+    def _cache_store(self, key: Any, value: Any) -> None:
+        """Remember a result, dropping the oldest when full."""
+        with self._cache_lock:
+            self._cache[key] = value
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+
+    def _retry_delay(self, attempt: int, exc: BaseException) -> float:
+        """Log a failed attempt and return the seconds to wait."""
+        logger.warning(
+            "Retry Node",
+            extra={
+                "id": self.id,
+                "name_class": self.name,
+                "attempt": attempt + 1,
+                "max_attempts": self.retries + 1,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return self.backoff * (2**attempt)
+
+    def _run_sync(self, call_args: tuple, call_kwargs: dict) -> Any:
+        """Call the function with timeout and retries."""
+
+        def attempt() -> Any:
+            return _resolve(self.func(*call_args, **call_kwargs))
+
+        for number in range(self.retries + 1):
+            try:
+                if self.timeout is None:
+                    return attempt()
+                return _run_with_timeout(attempt, self.timeout, self.name)
+            except self.retry_on as exc:
+                if number == self.retries:
+                    raise
+                delay = self._retry_delay(number, exc)
+                if delay:
+                    time.sleep(delay)
+
+    async def _run_async(self, call_args: tuple, call_kwargs: dict) -> Any:
+        """Await the function with timeout and retries."""
+
+        async def attempt() -> Any:
+            native = getattr(self.func, "__streamgraph_acall__", None)
+            if native is not None:
+                return await native(*call_args, **call_kwargs)
+            if self.is_async:
+                return await self.func(*call_args, **call_kwargs)
+            result = await asyncio.to_thread(
+                self.func, *call_args, **call_kwargs
+            )
+            if inspect.isawaitable(result):
+                result = await result
+            return result
+
+        for number in range(self.retries + 1):
+            try:
+                if self.timeout is None:
+                    return await attempt()
+                return await _await_with_timeout(
+                    attempt(), self.timeout, self.name
+                )
+            except self.retry_on as exc:
+                if number == self.retries:
+                    raise
+                delay = self._retry_delay(number, exc)
+                if delay:
+                    await asyncio.sleep(delay)
 
     def add_node(self, other, before: bool) -> "Chain":
         """Add a node to the chain.
@@ -1220,7 +1653,14 @@ class Node(Base):
                     extra={"id": self.id, "name_class": self.name},
                 )
                 call_args, call_kwargs = self._bind(args, kwargs)
-                result = _resolve(self.func(*call_args, **call_kwargs))
+                key = self._cache_key(call_args, call_kwargs)
+                if key is not None:
+                    found, result = self._cache_lookup(key)
+                    if found:
+                        return _record_output(span, result)
+                result = self._run_sync(call_args, call_kwargs)
+                if key is not None:
+                    self._cache_store(key, result)
                 logger.debug(
                     "End Node",
                     extra={"id": self.id, "name_class": self.name},
@@ -1251,17 +1691,14 @@ class Node(Base):
                     extra={"id": self.id, "name_class": self.name},
                 )
                 call_args, call_kwargs = self._bind(args, kwargs)
-                native = getattr(self.func, "__streamgraph_acall__", None)
-                if native is not None:
-                    result = await native(*call_args, **call_kwargs)
-                elif self.is_async:
-                    result = await self.func(*call_args, **call_kwargs)
-                else:
-                    result = await asyncio.to_thread(
-                        self.func, *call_args, **call_kwargs
-                    )
-                    if inspect.isawaitable(result):
-                        result = await result
+                key = self._cache_key(call_args, call_kwargs)
+                if key is not None:
+                    found, result = self._cache_lookup(key)
+                    if found:
+                        return _record_output(span, result)
+                result = await self._run_async(call_args, call_kwargs)
+                if key is not None:
+                    self._cache_store(key, result)
                 logger.debug(
                     "End Node",
                     extra={"id": self.id, "name_class": self.name},

@@ -1,0 +1,101 @@
+site_name: StreamGraph
+site_description: Compose Python functions into pipelines and expose them as tools for LLMs and MCP servers.
+site_url: https://lf-data.github.io/streamgraph/
+repo_url: https://github.com/lf-data/streamgraph
+repo_name: lf-data/streamgraph
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: google
+            show_source: false
+            show_root_heading: true
+            show_symbol_type_heading: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            merge_init_into_class: true
+            filters: ["!^_"]
+            docstring_options:
+              warn_missing_types: false
+              warn_unknown_params: false
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: installation.md
+      - Quickstart: quickstart.md
+  - User guide:
+      - Nodes and chains: guide/nodes-and-chains.md
+      - Layers (parallel): guide/layers.md
+      - Conditionals and loops: guide/conditionals.md
+      - Async: guide/async.md
+      - Reliability: guide/reliability.md
+      - Tracing, streaming and logs: guide/observability.md
+      - Tools and schemas: guide/tools.md
+      - Composing pipelines from JSON: guide/compose.md
+      - MCP server: guide/mcp.md
+      - LLM nodes: guide/llm.md
+  - Examples: examples.md
+  - API reference:
+      - streamgraph: reference/core.md
+      - streamgraph.components: reference/components.md
+      - streamgraph.conditional_nodes: reference/conditional.md
+      - streamgraph.schema: reference/schema.md
+      - streamgraph.compose: reference/compose.md
+      - streamgraph.llm: reference/llm.md
+      - streamgraph.mcp_server: reference/mcp_server.md
+      - streamgraph.mcp_http: reference/mcp_http.md
+      - streamgraph.tracing: reference/tracing.md
+  - Changelog: changelog.md

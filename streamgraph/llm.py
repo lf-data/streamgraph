@@ -30,8 +30,19 @@ Example:
 An already configured LangChain chat model can be passed instead of a
 string, for example ``ChatOllama(model="llama3.2", temperature=0)``.
 
+The node runs LangChain's ``create_agent``. Pass ``tools=[...]`` to let
+the model call other nodes and chains, and ``output_schema=`` to get
+structured data back; both can be used together.
+
+    >>> assistant = llm_node(
+    ...     "Answer using the tools when useful: {question}",
+    ...     model="anthropic:claude-opus-5-5",
+    ...     tools=[search | "search_docs", calculator],
+    ... )
+
 Classes:
     LLMRefusalError: The model declined the request.
+    LLMToolLoopError: The model kept calling tools past ``max_steps``.
 
 Functions:
     llm_node(prompt, model, ...): Build a node that calls a chat model.
@@ -39,13 +50,14 @@ Functions:
 
 import dataclasses
 import inspect
+import json
 import string
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Type, Union
 
-from .components import Node
-from .schema import _type_schema, to_jsonable
+from .components import Base, Node
+from .schema import Tool, Toolkit, _type_schema, describe_error, to_jsonable
 
-__all__ = ["llm_node", "LLMRefusalError"]
+__all__ = ["llm_node", "LLMRefusalError", "LLMToolLoopError"]
 
 
 class LLMRefusalError(RuntimeError):
@@ -64,6 +76,61 @@ class LLMRefusalError(RuntimeError):
     def __str__(self) -> str:
         """Return the message."""
         return str(self.args[0])
+
+
+class LLMToolLoopError(RuntimeError):
+    """The model was still asking for tools after ``max_steps`` rounds."""
+
+
+def _langchain_tools(toolkit: Toolkit) -> List[Any]:
+    """Wrap the tools of a toolkit as LangChain tools for the agent.
+
+    Errors are raised as ``ToolException`` so the agent sends them back
+    to the model, which can then correct its arguments.
+    """
+    from langchain_core.tools import StructuredTool, ToolException
+
+    def wrap(tool: Tool) -> Any:
+        def run(**arguments: Any) -> Any:
+            try:
+                return _to_content(tool.call(arguments))
+            except Exception as exc:  # noqa: BLE001 - reported to the model
+                raise ToolException(describe_error(exc)) from exc
+
+        async def arun(**arguments: Any) -> Any:
+            try:
+                return _to_content(await tool.acall(arguments))
+            except Exception as exc:  # noqa: BLE001 - reported to the model
+                raise ToolException(describe_error(exc)) from exc
+
+        return StructuredTool(
+            name=tool.name,
+            description=tool.description,
+            args_schema=tool.input_schema,
+            func=run,
+            coroutine=arun,
+            handle_tool_error=True,
+        )
+
+    return [wrap(tool) for tool in toolkit]
+
+
+def _to_content(result: Any) -> str:
+    """Render a tool result as the text the model reads."""
+    if isinstance(result, str):
+        return result
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+
+def _build_toolkit(
+    tools: Union[Toolkit, Sequence[Union[Base, Tool]]],
+) -> Toolkit:
+    """Accept a toolkit or a list of nodes, chains and tools."""
+    if isinstance(tools, Toolkit):
+        return tools
+    if isinstance(tools, (Base, Tool)):
+        tools = [tools]
+    return Toolkit(list(tools))
 
 
 def _template_fields(prompt: str) -> List[str]:
@@ -100,16 +167,22 @@ def _load_model(model: Any, model_kwargs: Dict[str, Any]) -> Any:
 def _structured_target(output_schema: Any) -> Any:
     """Turn ``output_schema`` into something LangChain accepts.
 
-    JSON Schema dicts, TypedDicts and pydantic models are passed through
-    (a dict gets a default ``title``, which some providers require);
-    dataclasses, enums and other annotations become a JSON Schema.
+    JSON Schema dicts, TypedDicts, dataclasses and pydantic models are
+    passed through (a dict gets a default ``title``, which some providers
+    require); the agent validates the answer against the class. Enums and
+    other annotations become a JSON Schema.
     """
     if isinstance(output_schema, dict):
         schema = dict(output_schema)
         schema.setdefault("title", "output")
         return schema
-    if hasattr(output_schema, "model_json_schema") or hasattr(
-        output_schema, "__required_keys__"
+    if (
+        hasattr(output_schema, "model_json_schema")
+        or hasattr(output_schema, "__required_keys__")
+        or (
+            inspect.isclass(output_schema)
+            and dataclasses.is_dataclass(output_schema)
+        )
     ):
         return output_schema
     schema = _type_schema(output_schema)
@@ -159,17 +232,15 @@ def _message_text(message: Any) -> str:
     )
 
 
-def _structured_result(result: Any) -> Any:
-    """Unpack ``include_raw`` results and convert them to plain data."""
-    if isinstance(result, dict) and "parsed" in result and "raw" in result:
-        if result.get("raw") is not None:
-            _check_refusal(result["raw"])
-        if result.get("parsing_error") is not None:
-            raise ValueError(
-                "Structured output did not match the schema: "
-                f"{result['parsing_error']}"
-            )
-        result = result["parsed"]
+def _final_answer(state: Dict[str, Any], structured: bool) -> Any:
+    """Read the answer from the final state of the agent."""
+    last = state["messages"][-1]
+    _check_refusal(last)
+    if not structured:
+        return _message_text(last)
+    result = state.get("structured_response")
+    if result is None:
+        raise ValueError("The model did not return structured output")
     if dataclasses.is_dataclass(result) or hasattr(result, "model_dump"):
         return to_jsonable(result)
     return result
@@ -183,9 +254,18 @@ def llm_node(
     description: Optional[str] = None,
     system: Optional[str] = None,
     output_schema: Union[None, Dict[str, Any], type] = None,
+    tools: Union[None, Toolkit, Sequence[Union[Base, Tool]]] = None,
+    max_steps: int = 10,
+    retries: int = 0,
+    backoff: float = 0.0,
+    timeout: Optional[float] = None,
     **model_kwargs: Any,
 ) -> Node:
-    """Build a node that fills a prompt template and calls a chat model.
+    """Build a node that fills a prompt template and runs an agent.
+
+    The model runs inside LangChain's ``create_agent``, so tools and
+    structured output work together: the model may call your nodes any
+    number of times and then answers with data matching ``output_schema``.
 
     Args:
         prompt (str): A ``str.format`` template; each ``{field}`` becomes
@@ -200,72 +280,100 @@ def llm_node(
             description.
         system (Optional[str]): An optional system prompt.
         output_schema (Union[None, Dict[str, Any], type]): Return parsed
-            data matching this schema instead of text, using the model's
-            structured output support. Accepts a JSON Schema dict, a
-            pydantic model, a TypedDict or a dataclass; results are plain
-            dicts.
+            data matching this schema instead of text. Accepts a JSON
+            Schema dict, a pydantic model, a TypedDict (from
+            ``typing_extensions`` before Python 3.12) or a dataclass;
+            results are plain dicts.
+        tools (Union[None, Toolkit, Sequence]): Nodes, chains, `Tool`
+            objects or a `Toolkit` the model may call. Tool errors are
+            sent back to the model so it can correct itself. Chains need a
+            name (``chain | "name"``).
+        max_steps (int): Most model calls in one run.
+        retries (int): Extra attempts when the call fails (rate limits,
+            network errors).
+        backoff (float): Seconds before the first retry, then doubled.
+        timeout (Optional[float]): Seconds allowed for each attempt.
         **model_kwargs (Any): Passed to ``init_chat_model`` when ``model``
             is a string (for example ``temperature=0``, ``max_tokens=...``,
             ``base_url=...``).
 
     Returns:
         Node: A node returning the text answer, or the parsed data when
-        ``output_schema`` is set. ``acall`` uses the model's native async
-        API.
+        ``output_schema`` is set. ``acall`` uses the agent's async API.
 
     Raises:
         ValueError: If ``model_kwargs`` are given with a model object.
         LLMRefusalError: When called, if the provider reports a refusal.
+        LLMToolLoopError: When called, if the agent needs more than
+            ``max_steps`` model calls.
     """
     if model_kwargs and not isinstance(model, str):
         raise ValueError(
             "Extra model arguments are only used when model is a string; "
             "configure the chat model object directly instead"
         )
+    if max_steps < 1:
+        raise ValueError("max_steps must be at least 1")
+    toolkit = None if tools is None else _build_toolkit(tools)
     fields = _template_fields(prompt)
     target = (
         None if output_schema is None else _structured_target(output_schema)
     )
-    state: Dict[str, Any] = {"runnable": None}
+    label = name or "llm"
+    state: Dict[str, Any] = {"agent": None}
+    # A model call and its tool round are two graph steps.
+    config = {"recursion_limit": 2 * max_steps - 1}
 
-    def runnable() -> Any:
-        if state["runnable"] is None:
-            chat_model = _load_model(model, model_kwargs)
-            if target is not None:
-                chat_model = chat_model.with_structured_output(
-                    target, include_raw=True
-                )
-            state["runnable"] = chat_model
-        return state["runnable"]
+    def agent() -> Any:
+        if state["agent"] is None:
+            from langchain.agents import create_agent
 
-    def messages(values: Dict[str, Any]) -> List[Any]:
+            state["agent"] = create_agent(
+                _load_model(model, model_kwargs),
+                tools=_langchain_tools(toolkit) if toolkit else [],
+                system_prompt=system,
+                response_format=target,
+                name=label,
+            )
+        return state["agent"]
+
+    def request(values: Dict[str, Any]) -> Dict[str, Any]:
         missing = [field for field in fields if field not in values]
         if missing:
             raise TypeError(
-                f"{name or 'llm'}() missing prompt fields: "
-                + ", ".join(missing)
+                f"{label}() missing prompt fields: " + ", ".join(missing)
             )
-        built: List[Any] = []
-        if system is not None:
-            built.append(("system", system))
-        built.append(("human", prompt.format(**values)))
-        return built
+        return {"messages": [("user", prompt.format(**values))]}
 
-    def finish(result: Any) -> Any:
-        if target is not None:
-            return _structured_result(result)
-        _check_refusal(result)
-        return _message_text(result)
+    def loop_error() -> LLMToolLoopError:
+        return LLMToolLoopError(
+            f"{label} did not finish within {max_steps} steps"
+        )
 
     def call_llm(**values: Any) -> Any:
-        return finish(runnable().invoke(messages(values)))
+        try:
+            result = agent().invoke(request(values), config=config)
+        except _recursion_error() as exc:
+            raise loop_error() from exc
+        return _final_answer(result, target is not None)
 
     async def acall_llm(**values: Any) -> Any:
-        return finish(await runnable().ainvoke(messages(values)))
+        try:
+            result = await agent().ainvoke(request(values), config=config)
+        except _recursion_error() as exc:
+            raise loop_error() from exc
+        return _final_answer(result, target is not None)
 
-    _describe(call_llm, name or "llm", fields, description, model)
+    _describe(call_llm, label, fields, description, model)
     call_llm.__streamgraph_acall__ = acall_llm  # type: ignore[attr-defined]
-    return Node(call_llm)
+    return Node(call_llm, retries=retries, backoff=backoff, timeout=timeout)
+
+
+def _recursion_error() -> Type[Exception]:
+    """Return LangGraph's recursion error class."""
+    from langgraph.errors import GraphRecursionError
+
+    return GraphRecursionError
 
 
 def _describe(

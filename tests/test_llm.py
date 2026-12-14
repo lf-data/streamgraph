@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+from typing_extensions import TypedDict
 
 import pytest
 
@@ -9,12 +10,14 @@ pytest.importorskip("langchain_core")
 
 from langchain_core.language_models.fake_chat_models import (  # noqa: E402
     FakeListChatModel,
+    GenericFakeChatModel,
 )
 from langchain_core.messages import AIMessage  # noqa: E402
 
 from streamgraph import node  # noqa: E402
 from streamgraph.llm import (  # noqa: E402
     LLMRefusalError,
+    LLMToolLoopError,
     llm_node,
 )
 from streamgraph.schema import input_schema  # noqa: E402
@@ -28,25 +31,6 @@ class RecordingModel(FakeListChatModel):
     def _call(self, messages, stop=None, run_manager=None, **kwargs):
         self.seen.append([(m.type, m.content) for m in messages])
         return super()._call(messages, stop, run_manager, **kwargs)
-
-
-class StructuredModel(FakeListChatModel):
-    """A fake chat model with a canned structured output."""
-
-    parsed: dict = {}
-    schemas: list = []
-
-    def with_structured_output(self, schema, include_raw=False, **kwargs):
-        self.schemas.append(schema)
-        from langchain_core.runnables import RunnableLambda
-
-        return RunnableLambda(
-            lambda _: {
-                "raw": AIMessage(content=""),
-                "parsed": self.parsed,
-                "parsing_error": None,
-            }
-        )
 
 
 def test_prompt_fields_become_parameters():
@@ -93,13 +77,14 @@ def test_structured_output_from_dataclass():
         name: str
         age: int
 
-    model = StructuredModel(responses=["unused"], parsed={"name": "Ada"})
-    model.schemas = []
+    model = ToolModel(
+        messages=iter([tool_call("Person", {"name": "Ada", "age": 36})]),
+        bound=[],
+        seen=[],
+    )
     extract = llm_node("Extract: {text}", model, output_schema=Person)
-    assert extract("Ada") == {"name": "Ada"}
-    schema = model.schemas[0]
-    assert schema["title"] == "Person"
-    assert schema["required"] == ["name", "age"]
+    assert extract("Ada is 36") == {"name": "Ada", "age": 36}
+    assert model.bound == [["Person"]]
 
 
 def test_refusal_raises():
@@ -134,3 +119,140 @@ def test_invalid_arguments():
         llm_node("Hello {}", "openai:any-model")
     with pytest.raises(ValueError):
         llm_node("{a}", FakeListChatModel(responses=["x"]), temperature=0)
+
+
+class ToolModel(GenericFakeChatModel):
+    """A fake chat model that asks for tools, then answers."""
+
+    bound: list = []
+    seen: list = []
+
+    def bind_tools(self, tools, **kwargs):
+        from langchain_core.utils.function_calling import (
+            convert_to_openai_tool,
+        )
+
+        self.bound.append(
+            [convert_to_openai_tool(t)["function"]["name"] for t in tools]
+        )
+        return self
+
+    def _generate(self, messages, *args, **kwargs):
+        self.seen.append([(m.type, str(m.content)) for m in messages])
+        return super()._generate(messages, *args, **kwargs)
+
+
+def tool_call(name, args, call_id="1"):
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": call_id}],
+    )
+
+
+def test_model_calls_a_tool_and_answers():
+    @node()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    model = ToolModel(
+        messages=iter(
+            [tool_call("add", {"a": 2, "b": 3}), AIMessage("It is 5")]
+        ),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node("Compute: {question}", model, name="ask", tools=[add])
+    assert ask("2+3") == "It is 5"
+    assert model.bound[0] == ["add"]
+    last = model.seen[-1]
+    assert last[-1][0] == "tool"
+    assert last[-1][1] == "5"
+
+
+def test_tool_errors_are_sent_back_to_the_model():
+    @node()
+    def fail(x: int) -> int:
+        """Fail every time."""
+        raise RuntimeError("no luck")
+
+    model = ToolModel(
+        messages=iter([tool_call("fail", {"x": 1}), AIMessage("sorry")]),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node("{q}", model, tools=[fail])
+    assert ask("go") == "sorry"
+    assert "no luck" in model.seen[-1][-1][1]
+
+
+def test_tools_work_with_chains_and_async():
+    @node()
+    def double(x: int) -> int:
+        """Double."""
+        return x * 2
+
+    @node()
+    def plus_one(x: int) -> int:
+        """Add one."""
+        return x + 1
+
+    model = ToolModel(
+        messages=iter(
+            [
+                tool_call("calc", {"x": 4}),
+                AIMessage("9"),
+            ]
+        ),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node(
+        "{q}", model, tools=[(double >> plus_one) | "calc"], name="ask"
+    )
+    assert asyncio.run(ask.acall("go")) == "9"
+    assert model.seen[-1][-1][1] == "9"
+
+
+def test_tool_loop_stops_at_max_steps():
+    @node()
+    def noop(x: int) -> int:
+        """Do nothing."""
+        return x
+
+    model = ToolModel(
+        messages=iter(tool_call("noop", {"x": 1}, str(i)) for i in range(10)),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node("{q}", model, tools=[noop], max_steps=3)
+    with pytest.raises(LLMToolLoopError):
+        ask("go")
+    assert len(model.seen) == 3
+
+
+def test_tools_and_structured_output_together():
+    """The model calls a tool, then answers with structured data."""
+
+    @node()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    class Answer(TypedDict):
+        total: int
+
+    model = ToolModel(
+        messages=iter(
+            [
+                tool_call("add", {"a": 2, "b": 3}),
+                tool_call("Answer", {"total": 5}, "2"),
+            ]
+        ),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node("{q}", model, tools=[add], output_schema=Answer, name="ask")
+    assert ask("2+3") == {"total": 5}
+    assert sorted(model.bound[0]) == ["Answer", "add"]
+    assert "5" in model.seen[-1][-1][1]

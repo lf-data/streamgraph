@@ -1,0 +1,3 @@
+# streamgraph.components
+
+::: streamgraph.components

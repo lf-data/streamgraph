@@ -1,6 +1,6 @@
 [project]
 name = "streamgraph-python"
-version = "0.2.0"
+version = "0.3.0"
 description = "Compose Python functions into pipelines and expose them as tools for LLMs and MCP servers."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -54,6 +54,13 @@ dev = [
   "flake8-bugbear>=24.8.19",
   "flake8-docstrings>=1.7.0",
   "mypy>=1.13",
+  "pytest-cov>=7.1.0",
+  "pre-commit>=4.6.2",
+  "python-dotenv>=1.0",
+]
+docs = [
+  "zensical>=0.1.6; python_version >= '3.11'",
+  "mkdocstrings[python]>=0.26",
 ]
 
 [build-system]
@@ -67,7 +74,7 @@ packages = ["streamgraph"]
 include = ["streamgraph", "tests", "README.md", "LICENSE", "CHANGELOG.md"]
 
 [tool.uv]
-default-groups = ["dev"]
+default-groups = ["dev", "docs"]
 
 [tool.mypy]
 python_version = "3.10"
@@ -76,3 +83,13 @@ files = ["streamgraph"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Live tests call real providers: run them with `pytest -m integration`.
+addopts = '-m "not integration"'
+markers = ["integration: calls real LLM providers (needs API keys in .env)"]
+
+[tool.coverage.run]
+source = ["streamgraph"]
+
+[tool.coverage.report]
+fail_under = 80
+skip_covered = true
