@@ -35,7 +35,6 @@ Classes:
 
 Functions:
     llm_node(prompt, model, ...): Build a node that calls a chat model.
-    claude_node(prompt, ...): `llm_node` with a Claude model by default.
 """
 
 import dataclasses
@@ -46,9 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from .components import Node
 from .schema import _type_schema, to_jsonable
 
-__all__ = ["llm_node", "claude_node", "LLMRefusalError", "DEFAULT_MODEL"]
-
-DEFAULT_MODEL = "anthropic:claude-opus-5-5"
+__all__ = ["llm_node", "LLMRefusalError"]
 
 
 class LLMRefusalError(RuntimeError):
@@ -180,7 +177,7 @@ def _structured_result(result: Any) -> Any:
 
 def llm_node(
     prompt: str,
-    model: Any = DEFAULT_MODEL,
+    model: Any,
     *,
     name: Optional[str] = None,
     description: Optional[str] = None,
@@ -299,13 +296,3 @@ def _describe(
             for field in fields
         )
     func.__doc__ = summary
-
-
-def claude_node(
-    prompt: str, model: Any = DEFAULT_MODEL, **kwargs: Any
-) -> Node:
-    """Build an `llm_node` that uses a Claude model by default.
-
-    Same arguments as `llm_node`; needs ``langchain-anthropic``.
-    """
-    return llm_node(prompt, model, **kwargs)
