@@ -28,7 +28,7 @@ it possible to create dynamic, branching, and iterative processes.
 
 from .components import logger, Any
 from .components import Callable, Base, Node
-from .components import _input_args, _check_input_node
+from .components import _input_args, _check_input_node, _record_failure
 
 
 def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
@@ -176,7 +176,7 @@ class IfNode(Node):
                 else self.false_node(*args, **kwargs)
             )
         except Exception as e:
-            logger.error(e, extra={"id": self.id, "name_class": self.name})
+            _record_failure(e, self)
             raise
 
 
@@ -292,5 +292,5 @@ class LoopNode(Node):
             return result
 
         except Exception as e:
-            logger.error(e, extra={"id": self.id, "name_class": self.name})
+            _record_failure(e, self)
             raise

@@ -217,6 +217,62 @@ classDef diamond_loop fill:#DDA0DD,stroke:#8A2BE2,stroke-width:2px,stroke-dashar
 
 
 
+## Use your chains as AI tools
+
+Any node or chain can become a tool for an LLM. The input schema is
+generated from the type hints and the docstring of the first function.
+
+### As an MCP server
+
+```bash
+pip install "streamgraph-python[mcp]"   # Python 3.10+
+```
+
+```python
+from streamgraph import node
+from streamgraph.mcp_server import serve
+
+@node()
+def words(text: str) -> list:
+    """Split a text into words.
+
+    Args:
+        text: The text to analyse.
+    """
+    return [text.split()]
+
+@node()
+def stats(words):
+    """Count the words."""
+    return {"words": len(words), "longest": max(words, key=len)}
+
+serve((words >> stats) | "text_stats", name="text-tools")
+```
+
+Add it to an MCP client (for example Claude Desktop or Claude Code) as a
+stdio server that runs `python path/to/server.py`. Errors are returned to
+the model as tool errors that name the node that failed.
+
+### With any tool-calling API
+
+```python
+from streamgraph import Toolkit
+
+kit = Toolkit([(words >> stats) | "text_stats"])
+tools = kit.definitions("anthropic")   # or "openai", "mcp"
+# ... when the model asks for a tool:
+result = kit.call_safe(name, arguments)  # {"ok": True, "result": ...}
+```
+
+## Logging
+
+StreamGraph is silent by default. To print its logs as colored JSON:
+
+```python
+import logging, streamgraph
+streamgraph.enable_logging(logging.DEBUG)
+```
+
 ## Contributing
 
 Contributions are welcome! Please submit a pull request or open an issue to discuss your changes.
