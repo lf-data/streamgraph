@@ -94,9 +94,9 @@ class IfNode(Node):
 
     Attributes:
         true_node (Base): The node to execute if
-        the condition evaluates to True.
+            the condition evaluates to True.
         false_node (Base): The node to execute if
-        the condition evaluates to False.
+            the condition evaluates to False.
 
     Methods:
         __init__(func, true_node, false_node):
@@ -117,17 +117,17 @@ class IfNode(Node):
 
         Args:
             func (Callable): The function that determines
-            the condition for branching.
+                the condition for branching.
             true_node (Union[Base]): The node to execute if
-            the function's result is True.
+                the function's result is True.
             false_node (Union[Base]): The node to execute
-            if the function's result is False.
+                if the function's result is False.
 
         Attributes:
             true_node (Base): A deep copy of the true_node
-            with a new unique ID.
+                with a new unique ID.
             false_node (Base): A deep copy of the false_node
-            with a new unique ID.
+                with a new unique ID.
         """
         super().__init__(func)
         self._node_type = "IfNode"
@@ -225,8 +225,8 @@ class LoopNode(Node):
     Attributes:
         loop_node (Base): The node to execute in each iteration of the loop.
         condition_func (Callable): A function that determines when
-        to stop the loop.
-        It is called with the result of
+            to stop the loop.
+            It is called with the result of
             the `loop_node` execution and should return a boolean value.
 
     Methods:
@@ -253,17 +253,17 @@ class LoopNode(Node):
 
         Args:
             condition_func (Callable): A function that receives the result of
-            the `loop_node` and returns a boolean
-            indicating whether the loop should continue or stop.
+                the `loop_node` and returns a boolean
+                indicating whether the loop should continue or stop.
             loop_node (Base): The node to execute in each iteration
-            of the loop. This node is executed repeatedly
-            until `condition_func` returns True.
+                of the loop. This node is executed repeatedly
+                until `condition_func` returns True.
             max_iterations (Optional[int]): Optional iteration limit.
 
         Attributes:
             loop_node (Base): A deep copy of the `loop_node`
-            with a new unique ID.
-            The node's `_nodes` attribute,
+                with a new unique ID.
+                The node's `_nodes` attribute,
                 if present, is reset with new IDs.
         """
         super().__init__(condition_func)

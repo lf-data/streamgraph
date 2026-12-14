@@ -1,49 +1,27 @@
-"""This module initializes logging functionality.
+"""Compose Python functions into pipelines and expose them as AI tools.
+
+Build nodes with `node`, join them with ``>>`` into a `Chain`, run nodes
+in parallel with a `Layer`, branch and loop with `ifnode` and `loopnode`,
+and export any of them as a tool for LLMs (`Tool`, `Toolkit`) or an MCP
+server (``streamgraph.mcp_server``). LLM nodes live in ``streamgraph.llm``.
 
 Classes:
-    - LogColors: A class defining color constants for logging
-      messages using `colorama`.
-    - ColoredJsonFormatter: A custom JSON log formatter that outputs
-      colorized log records based on their severity level.
+    Node: One function wrapped as a pipeline step.
+    Chain: Nodes run one after another.
+    Layer: Nodes run in parallel on the same input.
+    IfNode: A node that picks a branch.
+    LoopNode: A node that repeats a body until a condition holds.
+    Tool: A node or chain exposed as an LLM tool.
+    Toolkit: A set of tools that can be listed and called by name.
+    Trace: The spans recorded by `trace`.
 
 Functions:
-    - add_fields(log_record, record, message_dict): Adds extra fields
-      (e.g., timestamp, level, trace ID) to log records.
-    - is_private_key(key): Checks if a log attribute is private
-      (prefixed with "_").
-    - set_extra_keys(record, log_record, reserved): Adds extra fields
-      from log records, filtering out reserved and private attributes.
-    - format(record): Formats log records and applies color
-      based on log level.
-
-Attributes:
-    - __author__: Author information.
-    - __email__: Contact email of the author.
-    - __status__: Current status of the project (Development).
-    - __version__: The installed package version.
-    - DATE_FORMAT_TIMEZONE: A constant defining the
-      datetime format used in logs.
-    - logger: The logger object configured with a `ColoredJsonFormatter`
-      to provide colorized JSON logs.
-
-External Dependencies:
-    - colorama: For terminal colorization.
-    - python-json-logger: For logging in JSON format.
-
-Usage:
-    - The logger is initialized with a custom formatter that outputs JSON
-      log records colorized by severity level.
-    - `LogColors` provides convenient constants for applying colors
-      to log messages in different contexts.
-    - Chain components (`Layer`, `Node`, `Chain`) and conditional
-      nodes (`IfNode`, `LoopNode`) are made available for
-      use in higher-level modules.
-
-Notes:
-    - The logging system can be extended or replaced
-      by other handlers as needed.
-    - Use `__all__` to expose core chain components and
-      utility functions for external use.
+    node: Turn a function into a `Node`.
+    ifnode: Build an `IfNode` with a decorator.
+    loopnode: Build a `LoopNode` with a decorator.
+    trace: Record a span for every node of an execution.
+    enable_logging: Print colored JSON logs to stderr.
+    current_run_id: The id of the execution in progress.
 """
 
 import logging
@@ -115,7 +93,7 @@ class ColoredJsonFormatter(jsonlogger.JsonFormatter):
 
     Attributes:
         FORMATS (dict): A dictionary mapping logging levels
-        to corresponding color codes.
+            to corresponding color codes.
 
     Methods:
         __init__(*args, **kwargs):
@@ -137,7 +115,7 @@ class ColoredJsonFormatter(jsonlogger.JsonFormatter):
 
     Args:
         *args: Variable length argument list passed
-        to the parent `JsonFormatter` class.
+            to the parent `JsonFormatter` class.
         **kwargs: Keyword arguments passed to the parent `JsonFormatter` class.
 
     Notes:

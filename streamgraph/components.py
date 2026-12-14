@@ -474,11 +474,11 @@ def _check_input_node(inputs: Union[List, Tuple, Dict, "Base"]) -> None:
 
     Args:
         inputs (Union[List, Tuple, Dict, "Base"]): The input to be checked,
-        which can be a single `Base` instance or a nested structure.
+            which can be a single `Base` instance or a nested structure.
 
     Raises:
         TypeError: If any element in the input is not an instance of `Base`
-        or a collection containing only `Base` instances.
+            or a collection containing only `Base` instances.
     """
     if isinstance(inputs, (list, tuple, dict)):
         for inp in inputs:
@@ -504,7 +504,7 @@ def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
 
     Args:
         inputs (Union[List, Tuple, Dict, "Base"]): The input to
-        be converted, which can be a nested structure or a `Base` instance.
+            be converted, which can be a nested structure or a `Base` instance.
 
     Returns:
         Any: A `Layer` containing the converted nodes if
@@ -622,7 +622,7 @@ class Base:
 
         Raises:
             NotImplementedError: If the method is
-            not implemented by a subclass.
+                not implemented by a subclass.
 
         Returns:
             Base: The new chain with the added node.
@@ -833,7 +833,7 @@ class Chain(Base):
     Attributes:
         _nodes (List[Base]): A list of nodes in the chain.
         name (str): The name of the chain. Automatically
-        generated if not provided.
+            generated if not provided.
         id (str): A unique identifier for the chain.
 
     Methods:
@@ -876,9 +876,9 @@ class Chain(Base):
 
         Args:
             nodes (List[Base]): A list of nodes to be included in the chain.
-            Must contain at least two nodes.
+                Must contain at least two nodes.
             name (Optional[str]): An optional name for the chain.
-            If not provided, a name will be generated.
+                If not provided, a name will be generated.
 
         Raises:
             AssertionError: If the number of nodes is less than two.
@@ -1100,7 +1100,7 @@ class Chain(Base):
 
         Args:
             direction (str): The direction of the flowchart
-            ('TB' for top-bottom, 'LR' for left-right).
+                ('TB' for top-bottom, 'LR' for left-right).
         """
         mg = "\n".join(_create_mermaid(self._nodes)[1])
         mg = f"flowchart {direction};\n{mg}{CSS_MERMAID}"
@@ -1170,9 +1170,9 @@ class Layer(Base):
 
     Attributes:
         _nodes (Union[List[Base], Tuple[Base], Dict[str, Base]]): The nodes
-        within the layer.
+            within the layer.
         name (str): The name of the layer.
-        Automatically generated if not provided.
+            Automatically generated if not provided.
         _is_dict (bool): Indicates if the nodes are stored in a dictionary.
         id (str): A unique identifier for the layer.
 
@@ -1203,13 +1203,13 @@ class Layer(Base):
 
         Args:
             nodes (Union[List[Base], Tuple[Base], Dict[str, Base]]): The nodes
-            to be included in the layer.
-            Must not contain other `Layer` instances.
+                to be included in the layer.
+                Must not contain other `Layer` instances.
             name (Optional[str]): An optional name for the layer.
-            If not provided, a name will be generated.
+                If not provided, a name will be generated.
             on_error (str): ``"raise"`` (default) stops at the first
-            failure; ``"collect"`` lets the other nodes finish and puts the
-            exception in place of the result of the node that failed.
+                failure; ``"collect"`` lets the other nodes finish and puts the
+                exception in place of the result of the node that failed.
 
         Raises:
             AssertionError: If any of the nodes are instances of `Layer`.
@@ -1418,7 +1418,7 @@ class Node(Base):
 
     Attributes:
         positional_or_keyword (bool): Indicates whether the function
-        accepts positional or keyword arguments.
+            accepts positional or keyword arguments.
         name (str): The name of the function.
         description (str): The documentation string of the function.
         args (List[str]): A list of argument names required by the function.
@@ -1470,11 +1470,11 @@ class Node(Base):
 
         Attributes:
             positional_or_keyword (bool): Whether the function
-            accepts positional or keyword arguments.
+                accepts positional or keyword arguments.
             name (str): The name of the function.
             description (str): The documentation string of the function.
             args (List[str]): The list of argument names required
-            by the function.
+                by the function.
             func (Callable): The callable function associated with the node.
             id (str): A unique identifier for the node.
         """
