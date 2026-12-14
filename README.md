@@ -7,6 +7,8 @@
 
 StreamGraph is a Python library designed for creating and managing chains of function nodes. This library provides an easy-to-use framework for chaining together functions, layers, and complex processing chains, enabling parallel processing and modular code organization.
 
+**Documentation:** <https://lf-data.github.io/streamgraph/>
+
 ## Quick start
 
 ```python
@@ -35,6 +37,7 @@ pipeline("  Hello streamgraph world ")   # 3
 - **AI tools**: Export any chain as a tool for Claude, OpenAI or an MCP server, with a JSON Schema built from type hints and docstrings.
 - **Async and tracing**: `await chain.acall(...)` and `with trace():` for per-node timings and errors.
 - **Resilient nodes**: `retries`, `backoff`, `timeout` and `cache` on any node, and layers that keep going when one branch fails.
+- **MCP over HTTP**: `serve(..., transport="http")` with bearer tokens, host checks and TLS required off localhost.
 - **LLM agents**: `llm_node(..., tools=[...])` lets a model call your nodes and chains in a tool loop.
 - **Streaming**: follow a run step by step with `stream()` and `astream()`.
 - **Typed**: ships `py.typed` for mypy and IDEs.
@@ -482,9 +485,8 @@ streamgraph.enable_logging(logging.DEBUG)
 
 ## Examples and changes
 
-- [`examples/mcp_text_tools.py`](examples/mcp_text_tools.py): a complete MCP server.
-- [`examples/resilient_pipeline.py`](examples/resilient_pipeline.py): retries, caching and tolerant layers.
-- [`examples/streaming_events.py`](examples/streaming_events.py): following a run with `stream` and `astream`.
+- [`examples/`](examples/README.md): 14 runnable scripts covering every feature (chains, layers, async, tools, MCP, LLM nodes).
+- [Documentation](https://lf-data.github.io/streamgraph/): user guide and API reference.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each version.
 
 ## Development
@@ -506,3 +508,15 @@ Contributions are welcome! Please submit a pull request or open an issue to disc
 ## License
 
 This project is licensed under the MIT License. See the LICENSE file for details.
+
+## Live tests
+
+`tests/integration` calls real providers. Copy `.env.example` to `.env`,
+fill in your keys and run:
+
+```bash
+uv run pytest -m integration
+```
+
+Tests whose provider is not configured are skipped; a normal `pytest`
+never runs them.
