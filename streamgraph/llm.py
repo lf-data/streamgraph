@@ -30,22 +30,38 @@ Example:
 An already configured LangChain chat model can be passed instead of a
 string, for example ``ChatOllama(model="llama3.2", temperature=0)``.
 
+Pass ``tools=[...]`` to let the model call other nodes and chains: the
+node runs the tool-calling loop (call the model, run the tools it asks
+for, send the results back) until the model answers.
+
+    >>> assistant = llm_node(
+    ...     "Answer using the tools when useful: {question}",
+    ...     model="anthropic:claude-opus-5-5",
+    ...     tools=[search | "search_docs", calculator],
+    ... )
+
 Classes:
     LLMRefusalError: The model declined the request.
+    LLMToolLoopError: The model kept calling tools past ``max_steps``.
 
 Functions:
     llm_node(prompt, model, ...): Build a node that calls a chat model.
 """
 
+import asyncio
 import dataclasses
 import inspect
+import json
+import logging
 import string
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
-from .components import Node
-from .schema import _type_schema, to_jsonable
+from .components import Base, Node
+from .schema import Tool, Toolkit, _type_schema, to_jsonable
 
-__all__ = ["llm_node", "LLMRefusalError"]
+__all__ = ["llm_node", "LLMRefusalError", "LLMToolLoopError"]
+
+logger = logging.getLogger(__name__)
 
 
 class LLMRefusalError(RuntimeError):
@@ -64,6 +80,33 @@ class LLMRefusalError(RuntimeError):
     def __str__(self) -> str:
         """Return the message."""
         return str(self.args[0])
+
+
+class LLMToolLoopError(RuntimeError):
+    """The model was still asking for tools after ``max_steps`` rounds."""
+
+
+def _tool_message(call: Dict[str, Any], outcome: Dict[str, Any]) -> Any:
+    """Build the LangChain message that answers one tool call."""
+    from langchain_core.messages import ToolMessage
+
+    return ToolMessage(
+        content=json.dumps(to_jsonable(outcome), ensure_ascii=False),
+        tool_call_id=call["id"],
+        name=call["name"],
+        status="success" if outcome["ok"] else "error",
+    )
+
+
+def _build_toolkit(
+    tools: Union[Toolkit, Sequence[Union[Base, Tool]]],
+) -> Toolkit:
+    """Accept a toolkit or a list of nodes, chains and tools."""
+    if isinstance(tools, Toolkit):
+        return tools
+    if isinstance(tools, (Base, Tool)):
+        tools = [tools]
+    return Toolkit(list(tools))
 
 
 def _template_fields(prompt: str) -> List[str]:
@@ -183,6 +226,8 @@ def llm_node(
     description: Optional[str] = None,
     system: Optional[str] = None,
     output_schema: Union[None, Dict[str, Any], type] = None,
+    tools: Union[None, Toolkit, Sequence[Union[Base, Tool]]] = None,
+    max_steps: int = 10,
     retries: int = 0,
     backoff: float = 0.0,
     timeout: Optional[float] = None,
@@ -207,6 +252,13 @@ def llm_node(
             structured output support. Accepts a JSON Schema dict, a
             pydantic model, a TypedDict or a dataclass; results are plain
             dicts.
+        tools (Union[None, Toolkit, Sequence]): Nodes, chains, `Tool`
+            objects or a `Toolkit` the model may call. The node runs the
+            loop until the model answers without asking for a tool. Tool
+            errors are sent back to the model so it can correct itself.
+            Chains need a name (``chain | "name"``). Cannot be combined
+            with ``output_schema``.
+        max_steps (int): Most model calls in one run when using tools.
         retries (int): Extra attempts when the call fails (rate limits,
             network errors).
         backoff (float): Seconds before the first retry, then doubled.
@@ -223,12 +275,19 @@ def llm_node(
     Raises:
         ValueError: If ``model_kwargs`` are given with a model object.
         LLMRefusalError: When called, if the provider reports a refusal.
+        LLMToolLoopError: When called, if the model keeps asking for tools
+            after ``max_steps`` calls.
     """
     if model_kwargs and not isinstance(model, str):
         raise ValueError(
             "Extra model arguments are only used when model is a string; "
             "configure the chat model object directly instead"
         )
+    if tools is not None and output_schema is not None:
+        raise ValueError("tools cannot be combined with output_schema")
+    if max_steps < 1:
+        raise ValueError("max_steps must be at least 1")
+    toolkit = None if tools is None else _build_toolkit(tools)
     fields = _template_fields(prompt)
     target = (
         None if output_schema is None else _structured_target(output_schema)
@@ -241,6 +300,10 @@ def llm_node(
             if target is not None:
                 chat_model = chat_model.with_structured_output(
                     target, include_raw=True
+                )
+            if toolkit is not None and len(toolkit):
+                chat_model = chat_model.bind_tools(
+                    toolkit.definitions("openai")
                 )
             state["runnable"] = chat_model
         return state["runnable"]
@@ -264,11 +327,51 @@ def llm_node(
         _check_refusal(result)
         return _message_text(result)
 
+    def log_call(call: Dict[str, Any]) -> None:
+        logger.info(
+            "LLM tool call",
+            extra={"tool": call["name"], "llm_node": name or "llm"},
+        )
+
     def call_llm(**values: Any) -> Any:
-        return finish(runnable().invoke(messages(values)))
+        history = messages(values)
+        for _ in range(max_steps):
+            reply = runnable().invoke(history)
+            calls = getattr(reply, "tool_calls", None)
+            if toolkit is None or not calls:
+                return finish(reply)
+            history.append(reply)
+            for call in calls:
+                log_call(call)
+                outcome = toolkit.call_safe(call["name"], call["args"])
+                history.append(_tool_message(call, outcome))
+        raise LLMToolLoopError(
+            f"{name or 'llm'} still asked for tools after {max_steps} steps"
+        )
 
     async def acall_llm(**values: Any) -> Any:
-        return finish(await runnable().ainvoke(messages(values)))
+        history = messages(values)
+        for _ in range(max_steps):
+            reply = await runnable().ainvoke(history)
+            calls = getattr(reply, "tool_calls", None)
+            if toolkit is None or not calls:
+                return finish(reply)
+            history.append(reply)
+            for call in calls:
+                log_call(call)
+            outcomes = await asyncio.gather(
+                *(
+                    toolkit.acall_safe(call["name"], call["args"])
+                    for call in calls
+                )
+            )
+            history.extend(
+                _tool_message(call, outcome)
+                for call, outcome in zip(calls, outcomes)
+            )
+        raise LLMToolLoopError(
+            f"{name or 'llm'} still asked for tools after {max_steps} steps"
+        )
 
     _describe(call_llm, name or "llm", fields, description, model)
     call_llm.__streamgraph_acall__ = acall_llm  # type: ignore[attr-defined]

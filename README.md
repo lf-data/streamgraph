@@ -35,6 +35,7 @@ pipeline("  Hello streamgraph world ")   # 3
 - **AI tools**: Export any chain as a tool for Claude, OpenAI or an MCP server, with a JSON Schema built from type hints and docstrings.
 - **Async and tracing**: `await chain.acall(...)` and `with trace():` for per-node timings and errors.
 - **Resilient nodes**: `retries`, `backoff`, `timeout` and `cache` on any node, and layers that keep going when one branch fails.
+- **LLM agents**: `llm_node(..., tools=[...])` lets a model call your nodes and chains in a tool loop.
 - **Streaming**: follow a run step by step with `stream()` and `astream()`.
 - **Typed**: ships `py.typed` for mypy and IDEs.
 
@@ -329,6 +330,33 @@ are passed to it). Each `{field}` in the prompt becomes a parameter of
 the node, so the chain gets a correct tool schema too. Pass
 `output_schema=` (a JSON Schema, dataclass, TypedDict or pydantic model)
 to get parsed data back through the model's structured output.
+
+### Let the model use your nodes as tools
+
+```python
+@node()
+def search_docs(query: str) -> list:
+    """Search the documentation."""
+    ...
+
+assistant = llm_node(
+    "Answer using the tools when useful: {question}",
+    model="anthropic:claude-opus-5-5",
+    name="assistant",
+    tools=[search_docs, (fetch >> summarize) | "read_page"],
+    max_steps=8,
+)
+assistant("How do I enable logging?")
+```
+
+`llm_node` runs the whole loop: it calls the model, runs the tools the
+model asks for (concurrently with `acall`), sends the results back and
+repeats until the model answers. A tool that raises is reported to the
+model as an error so it can retry with different arguments. Nodes and
+chains are tools exactly as in the MCP section: the schema comes from the
+type hints and docstring, and chains need a name. The model must support
+tool calling. After `max_steps` calls it raises `LLMToolLoopError`. Tools
+cannot be combined with `output_schema`.
 
 ## Async execution
 
