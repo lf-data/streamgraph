@@ -15,7 +15,6 @@ from langchain_core.messages import AIMessage  # noqa: E402
 from streamgraph import node  # noqa: E402
 from streamgraph.llm import (  # noqa: E402
     LLMRefusalError,
-    claude_node,
     llm_node,
 )
 from streamgraph.schema import input_schema  # noqa: E402
@@ -122,9 +121,9 @@ def test_refusal_raises():
     assert info.value.category == "cyber"
 
 
-def test_string_model_is_lazy_and_claude_alias():
-    """String models are created on first call; claude_node is an alias."""
-    lazy = claude_node("Hi {name}", name="greet")
+def test_string_model_is_lazy():
+    """String models are only created on the first call."""
+    lazy = llm_node("Hi {name}", "anthropic:claude-opus-5-5", name="greet")
     assert lazy.name == "greet"
     assert "anthropic:claude-opus-5-5" in lazy.as_tool().description
 
@@ -132,6 +131,6 @@ def test_string_model_is_lazy_and_claude_alias():
 def test_invalid_arguments():
     """Unnamed fields and kwargs with model objects are rejected."""
     with pytest.raises(ValueError):
-        llm_node("Hello {}")
+        llm_node("Hello {}", "openai:any-model")
     with pytest.raises(ValueError):
         llm_node("{a}", FakeListChatModel(responses=["x"]), temperature=0)

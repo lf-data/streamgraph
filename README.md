@@ -295,7 +295,6 @@ are passed to it). Each `{field}` in the prompt becomes a parameter of
 the node, so the chain gets a correct tool schema too. Pass
 `output_schema=` (a JSON Schema, dataclass, TypedDict or pydantic model)
 to get parsed data back through the model's structured output.
-`claude_node(...)` is the same with a Claude model by default.
 
 ## Async execution
 
