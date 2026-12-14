@@ -15,7 +15,8 @@ Example:
 Functions:
     build_server(tools, name, ...): Build an ``mcp`` low-level `Server`.
         The model can also build its own pipelines from the tools.
-    serve(*tools, name, transport, ...): Build the server and run it.
+    serve(*tools, name, transport, ...): Build the server and run it, over
+        stdio or HTTP (see `streamgraph.mcp_http`).
 """
 
 import json
@@ -280,6 +281,7 @@ def serve(
     instructions: Optional[str] = None,
     transport: str = "stdio",
     compose: bool = True,
+    **http_options: Any,
 ) -> None:
     """Run an MCP server exposing the given nodes and chains.
 
@@ -289,19 +291,45 @@ def serve(
     using stdio: standard output belongs to the protocol (logging goes to
     standard error and is safe).
 
+    With ``transport="http"`` it serves Streamable HTTP, secure by
+    default: it listens on ``127.0.0.1`` only, and a network address
+    needs a bearer token, ``allowed_hosts`` and TLS. See
+    `streamgraph.mcp_http.serve_http` for the options.
+
     Args:
         *tools (Union[Base, Tool, Toolkit]): What to expose.
         name (str): The server name shown to clients.
         instructions (Optional[str]): Optional guidance for the model.
-        transport (str): Only ``"stdio"`` is supported here; for HTTP,
-            use `build_server` with the ``mcp`` SDK's HTTP app.
+        transport (str): ``"stdio"`` or ``"http"``.
         compose (bool): Let the model build its own pipelines from the
             tools (see `build_server`).
+        **http_options (Any): For ``transport="http"``: ``host``,
+            ``port``, ``path``, ``auth_token``, ``token_verifier``,
+            ``allowed_hosts``, ``allowed_origins``, ``ssl_certfile``,
+            ``ssl_keyfile``, ``behind_tls_proxy``,
+            ``allow_unauthenticated``.
+
+    Raises:
+        ValueError: If the transport is unknown, if HTTP options are used
+            with stdio, or if an HTTP configuration is insecure.
     """
+    if transport == "http":
+        from .mcp_http import serve_http
+
+        serve_http(
+            *tools,
+            name=name,
+            instructions=instructions,
+            compose=compose,
+            **http_options,
+        )
+        return
     if transport != "stdio":
+        raise ValueError("transport must be 'stdio' or 'http'")
+    if http_options:
         raise ValueError(
-            "serve() supports transport='stdio'; for HTTP use "
-            "build_server(...).streamable_http_app()"
+            "These options are only for transport='http': "
+            + ", ".join(http_options)
         )
     if len(tools) == 1 and isinstance(tools[0], Toolkit):
         kit = tools[0]
