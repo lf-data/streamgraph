@@ -19,7 +19,7 @@ StreamGraph is a Python library designed for creating and managing chains of fun
 ```bash
 pip install streamgraph-python            # core, Python 3.10+
 pip install "streamgraph-python[mcp]"     # + MCP server
-pip install "streamgraph-python[llm]"     # + Claude nodes
+pip install "streamgraph-python[llm]"     # + LLM nodes via LangChain (3.11+)
 pip install "streamgraph-python[all]"     # everything
 ```
 
@@ -274,26 +274,38 @@ tools = kit.definitions("anthropic")   # or "openai", "mcp"
 result = kit.call_safe(name, arguments)  # {"ok": True, "result": ...}
 ```
 
-### Claude as a node
+### LLM nodes (any provider, via LangChain)
 
 ```bash
-pip install "streamgraph-python[llm]"   # Python 3.10+, uses ANTHROPIC_API_KEY or `ant auth login`
+pip install "streamgraph-python[llm]"   # LangChain, Python 3.11+
+pip install langchain-anthropic          # or langchain-openai, langchain-ollama, ...
 ```
 
 ```python
-from streamgraph.llm import claude_node
+from streamgraph.llm import llm_node
 
-summarize = claude_node("Summarize in one sentence:\n\n{text}", name="summarize")
-translate = claude_node("Translate into Italian:\n\n{sentence}", name="translate")
+summarize = llm_node(
+    "Summarize in one sentence:\n\n{text}",
+    model="anthropic:claude-opus-5-5",
+    name="summarize",
+)
+translate = llm_node(
+    "Translate into Italian:\n\n{sentence}",
+    model="ollama:llama3.2",
+    name="translate",
+)
 
 pipeline = (summarize >> translate) | "summarize_it"
 pipeline("A long English article ...")
 ```
 
-Each `{field}` in the prompt becomes a parameter of the node, so the
-chain gets a correct tool schema too. Pass `output_schema=` (a JSON
-Schema, dataclass, TypedDict or pydantic model) to get parsed JSON back
-through structured outputs.
+`model` is any LangChain chat model object or a `"provider:model"`
+string for `init_chat_model` (extra arguments such as `temperature=0`
+are passed to it). Each `{field}` in the prompt becomes a parameter of
+the node, so the chain gets a correct tool schema too. Pass
+`output_schema=` (a JSON Schema, dataclass, TypedDict or pydantic model)
+to get parsed data back through the model's structured output.
+`claude_node(...)` is the same with a Claude model by default.
 
 ## Async execution
 

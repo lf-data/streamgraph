@@ -1,53 +1,62 @@
-r"""Nodes that call Claude.
+r"""Nodes that call a large language model, with any provider.
 
-`claude_node` turns a prompt template into a `Node`: each ``{field}`` of
-the template becomes a string parameter of the node, so it composes with
-``>>`` like any other node and gets a proper tool schema.
+The model is a LangChain chat model, so every provider LangChain supports
+works: Anthropic, OpenAI, Google, Mistral, Ollama, Bedrock, Azure, Groq
+and many more. `llm_node` turns a prompt template into a `Node`: each
+``{field}`` of the template becomes a string parameter of the node, so it
+composes with ``>>`` like any other node and gets a proper tool schema.
 
-Requires the optional dependency: ``pip install "streamgraph-python[llm]"``
-(the official ``anthropic`` SDK, Python 3.10+). Credentials are read by
-the SDK from the environment (``ANTHROPIC_API_KEY``, or a profile created
-with ``ant auth login``).
+Requires the optional dependency ``pip install "streamgraph-python[llm]"``
+(LangChain, Python 3.11+) plus the integration package of your provider,
+for example ``langchain-anthropic``, ``langchain-openai`` or
+``langchain-ollama`` (or the extras ``[anthropic]`` and ``[openai]``).
+Credentials are read by each integration from the environment
+(``ANTHROPIC_API_KEY``, ``OPENAI_API_KEY``, ...).
 
 Example:
-    >>> from streamgraph.llm import claude_node
-    >>> summarize = claude_node(
-    ...     "Summarize in one sentence:\n\n{text}", name="summarize"
+    >>> from streamgraph.llm import llm_node
+    >>> summarize = llm_node(
+    ...     "Summarize in one sentence:\n\n{text}",
+    ...     model="anthropic:claude-opus-5-5",
+    ...     name="summarize",
     ... )
-    >>> translate = claude_node(
-    ...     "Translate into Italian:\n\n{sentence}", name="translate"
+    >>> translate = llm_node(
+    ...     "Translate into Italian:\n\n{sentence}",
+    ...     model="ollama:llama3.2",
+    ...     name="translate",
     ... )
     >>> (summarize >> translate)("Long English article ...")
 
+An already configured LangChain chat model can be passed instead of a
+string, for example ``ChatOllama(model="llama3.2", temperature=0)``.
+
 Classes:
-    LLMRefusalError: Claude declined the request.
+    LLMRefusalError: The model declined the request.
 
 Functions:
-    claude_node(prompt, ...): Build a node that calls Claude.
+    llm_node(prompt, model, ...): Build a node that calls a chat model.
+    claude_node(prompt, ...): `llm_node` with a Claude model by default.
 """
 
+import dataclasses
 import inspect
-import json
-import logging
 import string
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from .components import Node
-from .schema import _type_schema
+from .schema import _type_schema, to_jsonable
 
-__all__ = ["claude_node", "LLMRefusalError", "DEFAULT_MODEL"]
+__all__ = ["llm_node", "claude_node", "LLMRefusalError", "DEFAULT_MODEL"]
 
-logger = logging.getLogger(__name__)
-
-DEFAULT_MODEL = "claude-opus-5-5"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
+DEFAULT_MODEL = "anthropic:claude-opus-5-5"
 
 
 class LLMRefusalError(RuntimeError):
-    """Claude declined the request (``stop_reason == "refusal"``).
+    """The model declined the request.
 
     Attributes:
-        category (Optional[str]): The refusal category, if given.
+        category (Optional[str]): The refusal category, if the provider
+            reports one.
     """
 
     def __init__(self, message: str, category: Optional[str] = None):
@@ -76,177 +85,202 @@ def _template_fields(prompt: str) -> List[str]:
     return fields
 
 
-def _strict_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """Close every object schema (``additionalProperties: false``).
+def _load_model(model: Any, model_kwargs: Dict[str, Any]) -> Any:
+    """Return a LangChain chat model from a model object or a string."""
+    if not isinstance(model, str):
+        return model
+    try:
+        from langchain.chat_models import init_chat_model
+    except ImportError as exc:  # pragma: no cover - depends on the install
+        raise ImportError(
+            "llm_node needs LangChain: "
+            'pip install "streamgraph-python[llm]" plus the integration '
+            "package of your provider (e.g. langchain-anthropic)"
+        ) from exc
+    return init_chat_model(model, **model_kwargs)
 
-    Structured outputs require it; existing values are kept.
+
+def _structured_target(output_schema: Any) -> Any:
+    """Turn ``output_schema`` into something LangChain accepts.
+
+    JSON Schema dicts, TypedDicts and pydantic models are passed through
+    (a dict gets a default ``title``, which some providers require);
+    dataclasses, enums and other annotations become a JSON Schema.
     """
-    schema = dict(schema)
-    if schema.get("type") == "object" or "properties" in schema:
-        schema.setdefault("additionalProperties", False)
-        if "properties" in schema:
-            schema["properties"] = {
-                key: _strict_schema(value)
-                for key, value in schema["properties"].items()
-            }
-    if isinstance(schema.get("items"), dict):
-        schema["items"] = _strict_schema(schema["items"])
-    for key in ("anyOf", "oneOf", "allOf", "prefixItems"):
-        if isinstance(schema.get(key), list):
-            schema[key] = [_strict_schema(item) for item in schema[key]]
-    for key in ("$defs", "definitions"):
-        if isinstance(schema.get(key), dict):
-            schema[key] = {
-                name: _strict_schema(item)
-                for name, item in schema[key].items()
-            }
+    if isinstance(output_schema, dict):
+        schema = dict(output_schema)
+        schema.setdefault("title", "output")
+        return schema
+    if hasattr(output_schema, "model_json_schema") or hasattr(
+        output_schema, "__required_keys__"
+    ):
+        return output_schema
+    schema = _type_schema(output_schema)
+    if schema.get("type") != "object":
+        raise ValueError(
+            f"output_schema must describe an object, got {output_schema!r}"
+        )
+    schema.setdefault(
+        "title", getattr(output_schema, "__name__", None) or "output"
+    )
     return schema
 
 
-def _output_schema(output: Any) -> Optional[Dict[str, Any]]:
-    """Accept a JSON Schema dict or a type and return a strict schema."""
-    if output is None:
-        return None
-    schema = output if isinstance(output, dict) else _type_schema(output)
-    if not schema:
-        raise ValueError(f"Cannot build a JSON Schema from {output!r}")
-    return _strict_schema(schema)
+def _check_refusal(message: Any) -> None:
+    """Raise LLMRefusalError when the provider reports a refusal."""
+    metadata = getattr(message, "response_metadata", None) or {}
+    reason = metadata.get("stop_reason") or metadata.get("finish_reason")
+    if reason in ("refusal", "content_filter"):
+        details = metadata.get("stop_details") or {}
+        category = (
+            details.get("category") if isinstance(details, dict) else None
+        )
+        raise LLMRefusalError(
+            f"The model declined the request ({reason})", category
+        )
+    refusal = (getattr(message, "additional_kwargs", None) or {}).get(
+        "refusal"
+    )
+    if refusal:
+        raise LLMRefusalError(f"The model declined the request: {refusal}")
 
 
-def _response_text(response: Any) -> str:
-    """Join the text blocks of a Messages API response."""
+def _message_text(message: Any) -> str:
+    """Return the text of a LangChain message."""
+    text = getattr(message, "text", None)
+    if isinstance(text, str):
+        return str(text)
+    if callable(text):  # older langchain-core: text() method
+        return str(text())
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
     return "".join(
-        block.text
-        for block in response.content
-        if getattr(block, "type", None) == "text"
+        part.get("text", "")
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "text"
     )
 
 
-def claude_node(
+def _structured_result(result: Any) -> Any:
+    """Unpack ``include_raw`` results and convert them to plain data."""
+    if isinstance(result, dict) and "parsed" in result and "raw" in result:
+        if result.get("raw") is not None:
+            _check_refusal(result["raw"])
+        if result.get("parsing_error") is not None:
+            raise ValueError(
+                "Structured output did not match the schema: "
+                f"{result['parsing_error']}"
+            )
+        result = result["parsed"]
+    if dataclasses.is_dataclass(result) or hasattr(result, "model_dump"):
+        return to_jsonable(result)
+    return result
+
+
+def llm_node(
     prompt: str,
+    model: Any = DEFAULT_MODEL,
     *,
     name: Optional[str] = None,
     description: Optional[str] = None,
-    model: str = DEFAULT_MODEL,
     system: Optional[str] = None,
     output_schema: Union[None, Dict[str, Any], type] = None,
-    max_tokens: int = 16000,
-    effort: Optional[str] = None,
-    fallbacks: Union[None, str, List[Dict[str, Any]]] = "default",
-    client: Any = None,
-    **request_options: Any,
+    **model_kwargs: Any,
 ) -> Node:
-    """Build a node that fills a prompt template and calls Claude.
+    """Build a node that fills a prompt template and calls a chat model.
 
     Args:
         prompt (str): A ``str.format`` template; each ``{field}`` becomes
             a string parameter of the node, in order of appearance.
+        model (Any): A LangChain chat model (any ``BaseChatModel``), or a
+            ``"provider:model"`` string for ``init_chat_model``, such as
+            ``"anthropic:claude-opus-5-5"``, ``"openai:<model>"`` or
+            ``"ollama:llama3.2"``. A string model is created on first use.
         name (Optional[str]): The node name (and tool name).
-            Defaults to ``"claude"``.
+            Defaults to ``"llm"``.
         description (Optional[str]): What the node does; used as the tool
-            description. Defaults to a short note with the model name.
-        model (str): The Claude model ID.
+            description.
         system (Optional[str]): An optional system prompt.
         output_schema (Union[None, Dict[str, Any], type]): Return parsed
-            JSON matching this JSON Schema (structured outputs) instead of
-            text. A dataclass, TypedDict, Enum or pydantic model is
-            converted to a schema.
-        max_tokens (int): The maximum number of output tokens.
-        effort (Optional[str]): ``"low"``, ``"medium"``, ``"high"``,
-            ``"xhigh"`` or ``"max"``; None uses the model's default.
-        fallbacks (Union[None, str, List[Dict[str, Any]]]): Server-side
-            refusal fallbacks (beta): ``"default"`` lets the API retry a
-            declined request on a suitable model; a list names the models;
-            None disables them and uses the non-beta endpoint.
-        client (Any): An ``anthropic.Anthropic`` client. Created on the
-            first call when omitted.
-        **request_options (Any): Extra Messages API parameters, passed
-            through unchanged.
+            data matching this schema instead of text, using the model's
+            structured output support. Accepts a JSON Schema dict, a
+            pydantic model, a TypedDict or a dataclass; results are plain
+            dicts.
+        **model_kwargs (Any): Passed to ``init_chat_model`` when ``model``
+            is a string (for example ``temperature=0``, ``max_tokens=...``,
+            ``base_url=...``).
 
     Returns:
-        Node: A node returning the text answer, or the parsed JSON when
-        ``output_schema`` is set.
+        Node: A node returning the text answer, or the parsed data when
+        ``output_schema`` is set. ``acall`` uses the model's native async
+        API.
 
     Raises:
-        LLMRefusalError: When called, if Claude declines the request.
-        RuntimeError: When called, if structured output is cut off by
-            ``max_tokens``.
+        ValueError: If ``model_kwargs`` are given with a model object.
+        LLMRefusalError: When called, if the provider reports a refusal.
     """
+    if model_kwargs and not isinstance(model, str):
+        raise ValueError(
+            "Extra model arguments are only used when model is a string; "
+            "configure the chat model object directly instead"
+        )
     fields = _template_fields(prompt)
-    schema = _output_schema(output_schema)
-    state = {"client": client}
+    target = (
+        None if output_schema is None else _structured_target(output_schema)
+    )
+    state: Dict[str, Any] = {"runnable": None}
 
-    def get_client() -> Any:
-        if state["client"] is None:
-            try:
-                import anthropic
-            except ImportError as exc:  # pragma: no cover
-                raise ImportError(
-                    "claude_node needs the Anthropic SDK: "
-                    'pip install "streamgraph-python[llm]"'
-                ) from exc
-            state["client"] = anthropic.Anthropic()
-        return state["client"]
+    def runnable() -> Any:
+        if state["runnable"] is None:
+            chat_model = _load_model(model, model_kwargs)
+            if target is not None:
+                chat_model = chat_model.with_structured_output(
+                    target, include_raw=True
+                )
+            state["runnable"] = chat_model
+        return state["runnable"]
 
-    def call_claude(**values: Any) -> Any:
+    def messages(values: Dict[str, Any]) -> List[Any]:
         missing = [field for field in fields if field not in values]
         if missing:
             raise TypeError(
-                f"{name or 'claude'}() missing prompt fields: "
+                f"{name or 'llm'}() missing prompt fields: "
                 + ", ".join(missing)
             )
-        params: Dict[str, Any] = {
-            "model": model,
-            "max_tokens": max_tokens,
-            "messages": [{"role": "user", "content": prompt.format(**values)}],
-        }
+        built: List[Any] = []
         if system is not None:
-            params["system"] = system
-        output_config: Dict[str, Any] = {}
-        if effort is not None:
-            output_config["effort"] = effort
-        if schema is not None:
-            output_config["format"] = {
-                "type": "json_schema",
-                "schema": schema,
-            }
-        if output_config:
-            params["output_config"] = output_config
-        params.update(request_options)
+            built.append(("system", system))
+        built.append(("human", prompt.format(**values)))
+        return built
 
-        api = get_client()
-        if fallbacks:
-            response = api.beta.messages.create(
-                betas=[FALLBACK_BETA], fallbacks=fallbacks, **params
-            )
-        else:
-            response = api.messages.create(**params)
+    def finish(result: Any) -> Any:
+        if target is not None:
+            return _structured_result(result)
+        _check_refusal(result)
+        return _message_text(result)
 
-        if response.stop_reason == "refusal":
-            details = getattr(response, "stop_details", None)
-            category = getattr(details, "category", None)
-            explanation = getattr(details, "explanation", None) or ""
-            message = f"Claude declined the request ({category})."
-            if explanation:
-                message += f" {explanation}"
-            raise LLMRefusalError(message, category)
-        text = _response_text(response)
-        if schema is None:
-            if response.stop_reason == "max_tokens":
-                logger.warning(
-                    "Claude's answer was cut off by max_tokens=%s",
-                    max_tokens,
-                )
-            return text
-        if response.stop_reason == "max_tokens":
-            raise RuntimeError(
-                f"Structured output was cut off by max_tokens={max_tokens}"
-            )
-        return json.loads(text)
+    def call_llm(**values: Any) -> Any:
+        return finish(runnable().invoke(messages(values)))
 
-    node_name = name or "claude"
-    call_claude.__name__ = node_name
-    call_claude.__qualname__ = node_name
+    async def acall_llm(**values: Any) -> Any:
+        return finish(await runnable().ainvoke(messages(values)))
+
+    _describe(call_llm, name or "llm", fields, description, model)
+    call_llm.__streamgraph_acall__ = acall_llm  # type: ignore[attr-defined]
+    return Node(call_llm)
+
+
+def _describe(
+    func: Callable[..., Any],
+    node_name: str,
+    fields: List[str],
+    description: Optional[str],
+    model: Any,
+) -> None:
+    """Give the generated function a name, signature and docstring."""
+    func.__name__ = node_name
+    func.__qualname__ = node_name
     signature = inspect.Signature(
         [
             inspect.Parameter(
@@ -255,13 +289,23 @@ def claude_node(
             for field in fields
         ]
     )
-    call_claude.__signature__ = signature  # type: ignore[attr-defined]
-    call_claude.__annotations__ = {field: str for field in fields}
-    summary = description or f"Ask {model} with a prompt template."
+    func.__signature__ = signature  # type: ignore[attr-defined]
+    func.__annotations__ = {field: str for field in fields}
+    label = model if isinstance(model, str) else type(model).__name__
+    summary = description or f"Ask {label} with a prompt template."
     if fields:
         summary += "\n\nArgs:\n" + "\n".join(
             f"    {field}: Value for {{{field}}} in the prompt."
             for field in fields
         )
-    call_claude.__doc__ = summary
-    return Node(call_claude)
+    func.__doc__ = summary
+
+
+def claude_node(
+    prompt: str, model: Any = DEFAULT_MODEL, **kwargs: Any
+) -> Node:
+    """Build an `llm_node` that uses a Claude model by default.
+
+    Same arguments as `llm_node`; needs ``langchain-anthropic``.
+    """
+    return llm_node(prompt, model, **kwargs)

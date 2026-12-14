@@ -8,8 +8,10 @@
   Messages API and OpenAI, argument validation and JSON-safe results.
 - `streamgraph.mcp_server`: `serve()` and `build_server()` expose chains as
   MCP tools (extra `mcp`).
-- `streamgraph.llm.claude_node`: prompt templates as nodes that call Claude
-  (extra `llm`).
+- `streamgraph.llm.llm_node`: prompt templates as nodes that call any chat
+  model supported by LangChain (Anthropic, OpenAI, Ollama, Google, ...),
+  with structured output; `claude_node` uses Claude by default
+  (extras `llm`, `anthropic`, `openai`; Python 3.11+).
 - Async execution with `acall()` on every node type.
 - `streamgraph.trace()` for per-node spans with timings and errors.
 - `loopnode(..., max_iterations=N)`.
