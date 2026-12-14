@@ -1218,7 +1218,8 @@ class Node(Base):
         """Execute the node asynchronously.
 
         ``async`` functions are awaited; regular functions run in a worker
-        thread so they cannot block the event loop.
+        thread so they cannot block the event loop. A function can offer
+        its own async version as ``func.__streamgraph_acall__``.
 
         Args:
             *args: Positional arguments to pass to the function.
@@ -1234,7 +1235,10 @@ class Node(Base):
                     extra={"id": self.id, "name_class": self.name},
                 )
                 call_args, call_kwargs = self._bind(args, kwargs)
-                if self.is_async:
+                native = getattr(self.func, "__streamgraph_acall__", None)
+                if native is not None:
+                    result = await native(*call_args, **call_kwargs)
+                elif self.is_async:
                     result = await self.func(*call_args, **call_kwargs)
                 else:
                     result = await asyncio.to_thread(

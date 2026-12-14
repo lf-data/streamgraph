@@ -21,12 +21,16 @@ python = ">=3.9"
 colorama = "^0.4.6"
 python-json-logger = "^2.0.7"
 mcp = { version = ">=2.0", optional = true, python = ">=3.10" }
-anthropic = { version = ">=1.0", optional = true, python = ">=3.10" }
+langchain = { version = ">=1.0", optional = true, python = ">=3.11" }
+langchain-anthropic = { version = ">=1.0", optional = true, python = ">=3.11" }
+langchain-openai = { version = ">=1.0", optional = true, python = ">=3.11" }
 
 [tool.poetry.extras]
 mcp = ["mcp"]
-llm = ["anthropic"]
-all = ["mcp", "anthropic"]
+llm = ["langchain"]
+anthropic = ["langchain", "langchain-anthropic"]
+openai = ["langchain", "langchain-openai"]
+all = ["mcp", "langchain"]
 
 [tool.poetry.urls]
 "Bug Tracker" = "https://github.com/lf-data/streamgraph/issues"
