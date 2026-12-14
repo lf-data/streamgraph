@@ -10,10 +10,20 @@ StreamGraph is a Python library designed for creating and managing chains of fun
 - **Automatic Argument Handling**: Automatically manage and pass arguments between nodes.
 - **Parallel Processing**: Utilize multiple CPU cores for parallel node execution.
 - **Flexible Chain Operations**: Use `>>` and `<<` operators to create complex chains and systems.
+- **AI tools**: Export any chain as a tool for Claude, OpenAI or an MCP server, with a JSON Schema built from type hints and docstrings.
+- **Async and tracing**: `await chain.acall(...)` and `with trace():` for per-node timings and errors.
+- **Typed**: ships `py.typed` for mypy and IDEs.
 
 ## Installation
 
-Install StreamGraph directly from GitHub using pip:
+```bash
+pip install streamgraph-python            # core, Python 3.10+
+pip install "streamgraph-python[mcp]"     # + MCP server
+pip install "streamgraph-python[llm]"     # + LLM nodes via LangChain (3.11+)
+pip install "streamgraph-python[all]"     # everything
+```
+
+Or the development version from GitHub:
 
 ```bash
 pip install git+https://github.com/lf-data/streamgraph.git
@@ -349,6 +359,11 @@ StreamGraph is silent by default. To print its logs as colored JSON:
 import logging, streamgraph
 streamgraph.enable_logging(logging.DEBUG)
 ```
+
+## Examples and changes
+
+- [`examples/mcp_text_tools.py`](examples/mcp_text_tools.py): a complete MCP server.
+- [`CHANGELOG.md`](CHANGELOG.md): what changed in each version.
 
 ## Contributing
 

@@ -52,7 +52,7 @@ def _result_content(result: Any) -> "types.CallToolResult":
     structured = result if isinstance(result, dict) else None
     return types.CallToolResult(
         content=[types.TextContent(text=text)],
-        structuredContent=structured,
+        structured_content=structured,
     )
 
 
@@ -95,7 +95,7 @@ def build_server(
         except Exception as exc:  # noqa: BLE001 - reported to the model
             return types.CallToolResult(
                 content=[types.TextContent(text=describe_error(exc))],
-                isError=True,
+                is_error=True,
             )
         return _result_content(result)
 
@@ -137,7 +137,7 @@ def serve(
     if len(tools) == 1 and isinstance(tools[0], Toolkit):
         kit = tools[0]
     else:
-        kit = Toolkit(list(tools))
+        kit = Toolkit([t for t in tools if not isinstance(t, Toolkit)])
     server = build_server(kit, name=name, instructions=instructions)
 
     async def main() -> None:

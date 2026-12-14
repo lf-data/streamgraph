@@ -26,7 +26,7 @@ Usage:
     for deprecated methods and custom ID generation.
 """
 
-from typing import Callable, Tuple, List, Dict
+from typing import Callable, Tuple, List, Dict, Optional
 import warnings
 from functools import wraps
 import inspect
@@ -196,7 +196,7 @@ def _get_args(func: Callable) -> List:
     return list_args
 
 
-def _get_docs(func: Callable) -> str:
+def _get_docs(func: Callable) -> Optional[str]:
     """Retrieve the docstring of a callable object as a string.
 
     This function uses the `inspect` module to obtain
