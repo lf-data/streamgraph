@@ -1,6 +1,28 @@
 # StreamGraph
 
+[![Tests](https://github.com/lf-data/streamgraph/actions/workflows/tests.yml/badge.svg)](https://github.com/lf-data/streamgraph/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/streamgraph-python)](https://pypi.org/project/streamgraph-python/)
+[![Python](https://img.shields.io/pypi/pyversions/streamgraph-python)](https://pypi.org/project/streamgraph-python/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 StreamGraph is a Python library designed for creating and managing chains of function nodes. This library provides an easy-to-use framework for chaining together functions, layers, and complex processing chains, enabling parallel processing and modular code organization.
+
+## Quick start
+
+```python
+from streamgraph import node
+
+@node
+def clean(text: str) -> str:
+    return text.strip().lower()
+
+@node
+def count(text: str) -> int:
+    return len(text.split())
+
+pipeline = clean >> count
+pipeline("  Hello streamgraph world ")   # 3
+```
 
 ## Features
 
@@ -12,6 +34,8 @@ StreamGraph is a Python library designed for creating and managing chains of fun
 - **Flexible Chain Operations**: Use `>>` and `<<` operators to create complex chains and systems.
 - **AI tools**: Export any chain as a tool for Claude, OpenAI or an MCP server, with a JSON Schema built from type hints and docstrings.
 - **Async and tracing**: `await chain.acall(...)` and `with trace():` for per-node timings and errors.
+- **Resilient nodes**: `retries`, `backoff`, `timeout` and `cache` on any node, and layers that keep going when one branch fails.
+- **Streaming**: follow a run step by step with `stream()` and `astream()`.
 - **Typed**: ships `py.typed` for mypy and IDEs.
 
 ## Installation
@@ -337,6 +361,44 @@ print(t.summary())   # indented tree with durations and errors
 t.to_dict()          # JSON-compatible spans
 ```
 
+## Retries, timeouts and caching
+
+```python
+from streamgraph import node, Layer
+
+@node(retries=3, backoff=0.5, timeout=10)   # 4 attempts, 0.5 s, 1 s, 2 s apart
+def call_api(url: str) -> dict: ...
+
+@node(cache=True)                            # remembers the last 128 results
+def lookup(key: str) -> str: ...
+
+# One failing branch does not lose the others: its exception is returned
+# in its place instead of being raised.
+Layer({"a": source_a, "b": source_b}, on_error="collect")
+```
+
+`timeout` raises `NodeTimeoutError`; a synchronous function cannot be
+stopped, so its thread finishes in the background. `retry_on=` limits
+retries to some exception types, `lookup.cache_clear()` empties the cache.
+`llm_node` accepts `retries`, `backoff` and `timeout` too.
+
+## Streaming
+
+```python
+for event in chain.stream(10):                 # or: async for ... in chain.astream(10)
+    print(event["event"], event.get("name"))   # start / end / error ... / result
+```
+
+Every node, chain and layer emits `start`, `end` (with its `output`) and
+`error` events, followed by a final `result` event. Events of one run share
+a `run_id`, the same value that logs carry as `trace_id`.
+
+## Checking a chain before running it
+
+`chain.validate()` returns the problems that type hints make certain, for
+example a node returning an `int` that feeds a node needing two arguments;
+`chain.validate(strict=True)` raises instead.
+
 ## Loops with a safety limit
 
 ```python
@@ -363,7 +425,21 @@ streamgraph.enable_logging(logging.DEBUG)
 ## Examples and changes
 
 - [`examples/mcp_text_tools.py`](examples/mcp_text_tools.py): a complete MCP server.
+- [`examples/resilient_pipeline.py`](examples/resilient_pipeline.py): retries, caching and tolerant layers.
+- [`examples/streaming_events.py`](examples/streaming_events.py): following a run with `stream` and `astream`.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each version.
+
+## Development
+
+The project uses [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync --all-extras            # create .venv with everything installed
+uv run pytest --cov=streamgraph # tests and coverage
+uv run mypy                     # type check
+uv run black . -l 79 && uv run flake8
+uv run pre-commit install       # run the checks before each commit
+```
 
 ## Contributing
 

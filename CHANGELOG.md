@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+- `@node(retries=, backoff=, timeout=, cache=, retry_on=)`; `@node` also
+  works without parentheses. A timeout raises `NodeTimeoutError`.
+  `llm_node` accepts `retries`, `backoff` and `timeout`.
+- `Layer(..., on_error="collect")` returns the exception of a failed node
+  in its place instead of aborting the layer.
+- `Base.stream()` and `Base.astream()`: events for every node, chain and
+  layer start, end and error, plus the final result.
+- `Chain.validate()` reports nodes that cannot receive what the previous
+  one returns, based on type hints.
+- `streamgraph.current_run_id()`; logs now carry it as `trace_id`, one
+  value per execution (it used to be a new random value on every line).
+- Errors get a note with the node that raised them (Python 3.11+).
+- Examples for resilient pipelines and streaming; coverage, pre-commit
+  and a Windows/macOS test matrix in CI.
+
+### Fixed
+- `streamgraph.__version__` is read from the installed package.
+
 ### Changed
 - Project tooling moved from Poetry to [uv](https://docs.astral.sh/uv/):
   PEP 621 `pyproject.toml`, `hatchling` build backend, `uv.lock`, and CI

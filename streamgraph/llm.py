@@ -183,6 +183,9 @@ def llm_node(
     description: Optional[str] = None,
     system: Optional[str] = None,
     output_schema: Union[None, Dict[str, Any], type] = None,
+    retries: int = 0,
+    backoff: float = 0.0,
+    timeout: Optional[float] = None,
     **model_kwargs: Any,
 ) -> Node:
     """Build a node that fills a prompt template and calls a chat model.
@@ -204,6 +207,10 @@ def llm_node(
             structured output support. Accepts a JSON Schema dict, a
             pydantic model, a TypedDict or a dataclass; results are plain
             dicts.
+        retries (int): Extra attempts when the call fails (rate limits,
+            network errors).
+        backoff (float): Seconds before the first retry, then doubled.
+        timeout (Optional[float]): Seconds allowed for each attempt.
         **model_kwargs (Any): Passed to ``init_chat_model`` when ``model``
             is a string (for example ``temperature=0``, ``max_tokens=...``,
             ``base_url=...``).
@@ -265,7 +272,7 @@ def llm_node(
 
     _describe(call_llm, name or "llm", fields, description, model)
     call_llm.__streamgraph_acall__ = acall_llm  # type: ignore[attr-defined]
-    return Node(call_llm)
+    return Node(call_llm, retries=retries, backoff=backoff, timeout=timeout)
 
 
 def _describe(

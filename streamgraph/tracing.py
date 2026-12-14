@@ -25,9 +25,10 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
+from uuid import uuid4
 
-__all__ = ["Span", "Trace", "trace"]
+__all__ = ["Span", "Trace", "trace", "current_run_id"]
 
 _TRACE: ContextVar[Optional["Trace"]] = ContextVar(
     "streamgraph_trace", default=None
@@ -35,6 +36,28 @@ _TRACE: ContextVar[Optional["Trace"]] = ContextVar(
 _PARENT: ContextVar[Optional[int]] = ContextVar(
     "streamgraph_parent_span", default=None
 )
+
+
+# Identifies one top-level execution; every log line and event emitted
+# while it runs carries it, so they can be grouped afterwards.
+_RUN_ID: ContextVar[Optional[str]] = ContextVar(
+    "streamgraph_run_id", default=None
+)
+# Receives one event per node, chain or layer start, end and error; used
+# by ``Base.stream`` and ``Base.astream``.
+_SINK: ContextVar[Optional[Callable[[Dict[str, Any]], None]]] = ContextVar(
+    "streamgraph_event_sink", default=None
+)
+
+
+def current_run_id() -> Optional[str]:
+    """Return the ID of the execution in progress, or None outside one.
+
+    The ID is created by the outermost node, chain or layer that starts
+    running and is shared by everything it runs, including layer worker
+    threads and async tasks. Logs carry it as ``trace_id``.
+    """
+    return _RUN_ID.get()
 
 
 class Span:
@@ -64,6 +87,7 @@ class Span:
         "error",
         "inputs",
         "output",
+        "_sink",
     )
 
     def __init__(self, span_id, parent_id, name, node_id, kind) -> None:
@@ -78,6 +102,7 @@ class Span:
         self.error: Optional[str] = None
         self.inputs: Optional[Dict[str, Any]] = None
         self.output: Any = None
+        self._sink: Optional[Callable[[Dict[str, Any]], None]] = None
 
     @property
     def duration_ms(self) -> Optional[float]:
@@ -208,25 +233,66 @@ def trace(capture_io: bool = False) -> Trace:
 
 @contextmanager
 def _span(obj: Any, args: tuple, kwargs: dict) -> Iterator[Optional[Span]]:
-    """Record a span for ``obj`` if a trace is active."""
+    """Record a span and emit events if a trace or a stream is active."""
+    run_token = None
+    if _RUN_ID.get() is None:
+        run_token = _RUN_ID.set(uuid4().hex)
     active = _TRACE.get()
-    if active is None:
-        yield None
+    sink = _SINK.get()
+    if active is None and sink is None:
+        try:
+            yield None
+        finally:
+            if run_token is not None:
+                _RUN_ID.reset(run_token)
         return
-    span = active._start(obj, args, kwargs)
-    token = _PARENT.set(span.span_id)
+    if active is not None:
+        span = active._start(obj, args, kwargs)
+    else:
+        span = Span(
+            0,
+            None,
+            getattr(obj, "name", type(obj).__name__),
+            getattr(obj, "id", ""),
+            getattr(obj, "_node_type", type(obj).__name__),
+        )
+    span._sink = sink
+    token = _PARENT.set(span.span_id) if active is not None else None
+    if sink is not None:
+        sink(_event("start", span))
     try:
         yield span
     except BaseException as exc:
         span.error = f"{type(exc).__name__}: {exc}"
+        if sink is not None:
+            sink(_event("error", span, error=span.error))
         raise
     finally:
         span.end = time.perf_counter()
-        _PARENT.reset(token)
+        if token is not None:
+            _PARENT.reset(token)
+        if run_token is not None:
+            _RUN_ID.reset(run_token)
+
+
+def _event(kind: str, span: Span, **extra: Any) -> Dict[str, Any]:
+    """Build the event dict emitted for a span."""
+    event = {
+        "event": kind,
+        "run_id": _RUN_ID.get(),
+        "kind": span.kind,
+        "name": span.name,
+        "id": span.node_id,
+    }
+    event.update(extra)
+    return event
 
 
 def _record_output(span: Optional[Span], value: Any) -> Any:
-    """Store a span's output when inputs and outputs are captured."""
-    if span is not None and span.inputs is not None:
-        span.output = value
+    """Store a span's output and announce its end to a stream."""
+    if span is not None:
+        if span.inputs is not None:
+            span.output = value
+        if span._sink is not None:
+            span._sink(_event("end", span, output=value))
     return value

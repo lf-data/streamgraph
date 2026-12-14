@@ -54,6 +54,8 @@ dev = [
   "flake8-bugbear>=24.8.19",
   "flake8-docstrings>=1.7.0",
   "mypy>=1.13",
+  "pytest-cov>=7.1.0",
+  "pre-commit>=4.6.2",
 ]
 
 [build-system]
@@ -76,3 +78,10 @@ files = ["streamgraph"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["streamgraph"]
+
+[tool.coverage.report]
+fail_under = 80
+skip_covered = true
