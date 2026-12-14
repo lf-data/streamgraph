@@ -1,8 +1,7 @@
 name: Publish to PyPI
 
-# Runs when a GitHub release is published. Uses PyPI trusted publishing:
-# add this repository and workflow ("publish.yml", environment "pypi")
-# as a trusted publisher in the PyPI project settings first.
+# Runs when a GitHub release is published. Authenticates to PyPI with the
+# PYPI_API_TOKEN repository secret.
 on:
   release:
     types: [published]
@@ -35,8 +34,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: pypi
-    permissions:
-      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -44,3 +41,5 @@ jobs:
           path: dist/
 
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
