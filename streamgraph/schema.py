@@ -620,6 +620,30 @@ class Tool:
         args, kwargs = self._split_var_positional(arguments)
         return self.target(*args, **kwargs)
 
+    async def arun(self, arguments: Optional[Dict[str, Any]] = None) -> Any:
+        """Validate the arguments and run the target asynchronously.
+
+        Args:
+            arguments (Optional[Dict[str, Any]]): The model's arguments.
+
+        Returns:
+            Any: The raw result of the target.
+        """
+        arguments = self.validate(arguments)
+        args, kwargs = self._split_var_positional(arguments)
+        return await self.target.acall(*args, **kwargs)
+
+    async def acall(self, arguments: Optional[Dict[str, Any]] = None) -> Any:
+        """Run the tool asynchronously and return a JSON-compatible result.
+
+        Args:
+            arguments (Optional[Dict[str, Any]]): The model's arguments.
+
+        Returns:
+            Any: The result, converted with `to_jsonable`.
+        """
+        return to_jsonable(await self.arun(arguments))
+
     def call(self, arguments: Optional[Dict[str, Any]] = None) -> Any:
         """Run the tool and return a JSON-compatible result.
 
@@ -731,6 +755,34 @@ class Toolkit:
                 f"Unknown tool {name!r}; available: " + ", ".join(self._tools)
             )
         return self._tools[name].call(arguments)
+
+    def _get(self, name: str) -> Tool:
+        """Return a tool by name or raise ToolInputError."""
+        if name not in self._tools:
+            raise ToolInputError(
+                f"Unknown tool {name!r}; available: " + ", ".join(self._tools)
+            )
+        return self._tools[name]
+
+    async def acall(
+        self, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Call a tool by name asynchronously.
+
+        Raises:
+            ToolInputError: If the tool does not exist or the arguments
+                are invalid.
+        """
+        return await self._get(name).acall(arguments)
+
+    async def acall_safe(
+        self, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Call a tool asynchronously and never raise (see `call_safe`)."""
+        try:
+            return {"ok": True, "result": await self.acall(name, arguments)}
+        except Exception as exc:  # noqa: BLE001 - reported to the model
+            return {"ok": False, "error": describe_error(exc)}
 
     def call_safe(
         self, name: str, arguments: Optional[Dict[str, Any]] = None

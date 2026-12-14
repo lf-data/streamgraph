@@ -26,9 +26,13 @@ structure with conditional and looping nodes, making
 it possible to create dynamic, branching, and iterative processes.
 """
 
+from typing import Optional
+
 from .components import logger, Any
 from .components import Callable, Base, Node
-from .components import _input_args, _check_input_node, _record_failure
+from .components import _check_input_node, _record_failure
+from .components import _resolve, _spread
+from .tracing import _span, _record_output
 
 
 def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
@@ -49,18 +53,28 @@ def ifnode(true_node: "Base", false_node: "Base") -> "IfNode":
     return run_node
 
 
-def loopnode(loop_node: "Base") -> "LoopNode":
+def loopnode(
+    loop_node: "Base", max_iterations: Optional[int] = None
+) -> "LoopNode":
     """Create a `LoopNode` instance.
 
     This function wraps a callable function into a `LoopNode`.
+
+    Args:
+        loop_node (Base): The node or chain to repeat.
+        max_iterations (Optional[int]): Raise ``RuntimeError`` instead of
+            looping forever after this many iterations. Recommended for
+            chains exposed as tools to an LLM.
 
     Returns:
         Callable: A function that takes a callable `func` and
         returns a `LoopNode` instance.
     """
 
-    def run_node(func: Callable, loop_node=loop_node) -> "LoopNode":
-        return LoopNode(func, loop_node=loop_node)
+    def run_node(func: Callable) -> "LoopNode":
+        return LoopNode(
+            func, loop_node=loop_node, max_iterations=max_iterations
+        )
 
     return run_node
 
@@ -123,61 +137,75 @@ class IfNode(Node):
         clone.false_node = self.false_node._clone()
         return clone
 
+    def _check(self, res: Any) -> bool:
+        """Validate the condition result."""
+        if not isinstance(res, bool):
+            raise AssertionError(
+                "The output of IfNode's function must be boolean"
+            )
+        logger.debug(
+            "Execute %s Node",
+            str(res),
+            extra={"id": self.id, "name_class": self.name},
+        )
+        return res
+
     def __call__(self, *args, **kwargs) -> Any:
         """Execute the conditional logic.
+
+        The condition function receives the arguments it declares; the
+        chosen branch receives all the arguments.
 
         Args:
             *args: Positional arguments to pass to the function and nodes.
             **kwargs: Keyword arguments to pass to the function and nodes.
 
         Returns:
-            Any: The result of executing either the true_node or the false_node
-            based on the function's boolean result.
+            Any: The result of the true_node or the false_node.
 
         Raises:
             AssertionError: If the function's output is not a boolean.
-            Exception: If an error occurs during the execution.
         """
-        try:
-            logger.debug(
-                "Start IfNode", extra={"id": self.id, "name_class": self.name}
-            )
-            logger.debug(
-                "Get bool value",
-                extra={"id": self.id, "name_class": self.name},
-            )
-            if not self.positional_or_keyword:
+        with _span(self, args, kwargs) as span:
+            try:
                 logger.debug(
-                    "Select input args",
+                    "Start IfNode",
                     extra={"id": self.id, "name_class": self.name},
                 )
-                inp_args = _input_args(args, kwargs, node_args=self.args)
-                res = self.func(**inp_args)
-                assert isinstance(
-                    res, bool
-                ), "The output of IfNode's function must be boolean"
-            else:
-                res = self.func(*args, **kwargs)
-                assert isinstance(
-                    res, bool
-                ), "The output of IfNode's function must be boolean"
+                call_args, call_kwargs = self._bind(args, kwargs)
+                res = self._check(
+                    _resolve(self.func(*call_args, **call_kwargs))
+                )
+                branch = self.true_node if res else self.false_node
+                result = branch(*args, **kwargs)
+                logger.debug(
+                    "End IfNode",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
-            logger.debug(
-                "Execute %s Node",
-                str(res),
-                extra={"id": self.id, "name_class": self.name},
-            )
-            logger.debug(
-                "End IfNode", extra={"id": self.id, "name_class": self.name}
-            )
-            return (
-                self.true_node(*args, **kwargs)
-                if res
-                else self.false_node(*args, **kwargs)
-            )
-        except Exception as e:
-            _record_failure(e, self)
-            raise
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute the conditional logic asynchronously.
+
+        Args:
+            *args: Positional arguments to pass to the function and nodes.
+            **kwargs: Keyword arguments to pass to the function and nodes.
+
+        Returns:
+            Any: The result of the true_node or the false_node.
+        """
+        with _span(self, args, kwargs) as span:
+            try:
+                res = self._check(await Node.acall(self, *args, **kwargs))
+                branch = self.true_node if res else self.false_node
+                result = await branch.acall(*args, **kwargs)
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
 
 
 class LoopNode(Node):
@@ -210,7 +238,12 @@ class LoopNode(Node):
             including its ID and name.
     """
 
-    def __init__(self, condition_func: Callable, loop_node: Base) -> None:
+    def __init__(
+        self,
+        condition_func: Callable,
+        loop_node: Base,
+        max_iterations: Optional[int] = None,
+    ) -> None:
         """Initialize a LoopNode instance.
 
         Args:
@@ -220,6 +253,7 @@ class LoopNode(Node):
             loop_node (Base): The node to execute in each iteration
             of the loop. This node is executed repeatedly
             until `condition_func` returns True.
+            max_iterations (Optional[int]): Optional iteration limit.
 
         Attributes:
             loop_node (Base): A deep copy of the `loop_node`
@@ -231,6 +265,7 @@ class LoopNode(Node):
         self._node_type = "LoopNode"
         _check_input_node([loop_node])
         self.loop_node = loop_node._clone()
+        self.max_iterations = max_iterations
 
     def _clone(self) -> "LoopNode":
         """Return a copy of the node whose loop body is cloned too."""
@@ -238,59 +273,96 @@ class LoopNode(Node):
         clone.loop_node = self.loop_node._clone()
         return clone
 
+    def _done(self, result: Any) -> bool:
+        """Evaluate the stop condition on a loop result."""
+        cond_args, cond_kwargs = _spread(result)
+        return bool(_resolve(self.func(*cond_args, **cond_kwargs)))
+
+    def _guard(self, iteration: int) -> None:
+        """Stop runaway loops when ``max_iterations`` is set."""
+        logger.debug(
+            "Iteration %s",
+            str(iteration),
+            extra={"id": self.id, "name_class": self.name},
+        )
+        if (
+            self.max_iterations is not None
+            and iteration >= self.max_iterations
+        ):
+            raise RuntimeError(
+                f"LoopNode '{self.name}' did not finish within "
+                f"{self.max_iterations} iterations"
+            )
+
     def __call__(self, *args, **kwargs) -> Any:
         """Execute the loop node.
+
+        The loop body runs first with the given arguments, then again with
+        its own previous result, until the condition function, called
+        with the result, returns True.
 
         Args:
             *args: Positional arguments to pass to the loop node.
             **kwargs: Keyword arguments to pass to the loop node.
 
         Returns:
-            Any: The result of the last execution of `loop_node`
-            when the condition is met.
+            Any: The result of the last execution of `loop_node`.
 
         Raises:
-            AssertionError: If the result of `condition_func` is not a boolean.
-            Exception: If an error occurs during the execution
-            of the loop node or the condition function.
+            RuntimeError: If ``max_iterations`` is exceeded.
         """
-        try:
-            logger.debug(
-                "Start LoopNode",
-                extra={"id": self.id, "name_class": self.name},
-            )
-            iteration = 0
-            condition_met = False
-
-            while not condition_met:
+        with _span(self, args, kwargs) as span:
+            try:
                 logger.debug(
-                    "Iteration %s",
-                    str(iteration),
+                    "Start LoopNode",
                     extra={"id": self.id, "name_class": self.name},
                 )
-                if iteration == 0:
-                    result = self.loop_node(*args, **kwargs)
-                else:
-                    if isinstance(result, (list, tuple)):
-                        result = self.loop_node(*result)
-                    elif isinstance(result, dict):
-                        result = self.loop_node(**result)
+                self._guard(0)
+                result = self.loop_node(*args, **kwargs)
+                iteration = 1
+                while not self._done(result):
+                    self._guard(iteration)
+                    next_args, next_kwargs = _spread(result)
+                    result = self.loop_node(*next_args, **next_kwargs)
+                    iteration += 1
+                logger.debug(
+                    "End LoopNode",
+                    extra={"id": self.id, "name_class": self.name},
+                )
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise
+
+    async def acall(self, *args, **kwargs) -> Any:
+        """Execute the loop node asynchronously.
+
+        Args:
+            *args: Positional arguments to pass to the loop node.
+            **kwargs: Keyword arguments to pass to the loop node.
+
+        Returns:
+            Any: The result of the last execution of `loop_node`.
+        """
+        with _span(self, args, kwargs) as span:
+            try:
+                self._guard(0)
+                result = await self.loop_node.acall(*args, **kwargs)
+                iteration = 1
+                while True:
+                    cond_args, cond_kwargs = _spread(result)
+                    if self.is_async:
+                        done = await self.func(*cond_args, **cond_kwargs)
                     else:
-                        result = self.loop_node(result)
-
-                if isinstance(result, (list, tuple)):
-                    condition_met = self.func(*result)
-                elif isinstance(result, dict):
-                    condition_met = self.func(**result)
-                else:
-                    condition_met = self.func(result)
-                iteration += 1
-
-            logger.debug(
-                "End LoopNode", extra={"id": self.id, "name_class": self.name}
-            )
-            return result
-
-        except Exception as e:
-            _record_failure(e, self)
-            raise
+                        done = self.func(*cond_args, **cond_kwargs)
+                    if done:
+                        break
+                    self._guard(iteration)
+                    result = await self.loop_node.acall(
+                        *cond_args, **cond_kwargs
+                    )
+                    iteration += 1
+                return _record_output(span, result)
+            except Exception as e:
+                _record_failure(e, self)
+                raise

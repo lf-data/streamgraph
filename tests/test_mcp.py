@@ -70,3 +70,22 @@ def test_list_and_call_tools():
             assert "missing required: a" in result.content[0].text
 
     _run(scenario)
+
+
+def test_async_tool_over_mcp():
+    """Async nodes are awaited by the server."""
+
+    @node()
+    async def slow_echo(text: str) -> str:
+        """Echo after a pause."""
+        await anyio.sleep(0.01)
+        return text
+
+    server = build_server([slow_echo])
+
+    async def scenario():
+        async with Client(server) as client:
+            result = await client.call_tool("slow_echo", {"text": "hi"})
+            assert result.content[0].text == "hi"
+
+    _run(scenario)
