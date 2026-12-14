@@ -57,7 +57,6 @@ from .conditional_nodes import IfNode, LoopNode, ifnode, loopnode
 from .schema import Tool, Toolkit, ToolInputError, input_schema
 from .tracing import Trace, trace
 
-
 __author__ = "Francesco Lorè"
 __email__ = "flore9819@gmail.com"
 __status__ = "Development"
