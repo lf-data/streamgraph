@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+from typing import TypedDict
 
 import pytest
 
@@ -30,25 +31,6 @@ class RecordingModel(FakeListChatModel):
     def _call(self, messages, stop=None, run_manager=None, **kwargs):
         self.seen.append([(m.type, m.content) for m in messages])
         return super()._call(messages, stop, run_manager, **kwargs)
-
-
-class StructuredModel(FakeListChatModel):
-    """A fake chat model with a canned structured output."""
-
-    parsed: dict = {}
-    schemas: list = []
-
-    def with_structured_output(self, schema, include_raw=False, **kwargs):
-        self.schemas.append(schema)
-        from langchain_core.runnables import RunnableLambda
-
-        return RunnableLambda(
-            lambda _: {
-                "raw": AIMessage(content=""),
-                "parsed": self.parsed,
-                "parsing_error": None,
-            }
-        )
 
 
 def test_prompt_fields_become_parameters():
@@ -95,13 +77,14 @@ def test_structured_output_from_dataclass():
         name: str
         age: int
 
-    model = StructuredModel(responses=["unused"], parsed={"name": "Ada"})
-    model.schemas = []
+    model = ToolModel(
+        messages=iter([tool_call("Person", {"name": "Ada", "age": 36})]),
+        bound=[],
+        seen=[],
+    )
     extract = llm_node("Extract: {text}", model, output_schema=Person)
-    assert extract("Ada") == {"name": "Ada"}
-    schema = model.schemas[0]
-    assert schema["title"] == "Person"
-    assert schema["required"] == ["name", "age"]
+    assert extract("Ada is 36") == {"name": "Ada", "age": 36}
+    assert model.bound == [["Person"]]
 
 
 def test_refusal_raises():
@@ -145,7 +128,13 @@ class ToolModel(GenericFakeChatModel):
     seen: list = []
 
     def bind_tools(self, tools, **kwargs):
-        self.bound.append([t["function"]["name"] for t in tools])
+        from langchain_core.utils.function_calling import (
+            convert_to_openai_tool,
+        )
+
+        self.bound.append(
+            [convert_to_openai_tool(t)["function"]["name"] for t in tools]
+        )
         return self
 
     def _generate(self, messages, *args, **kwargs):
@@ -175,10 +164,10 @@ def test_model_calls_a_tool_and_answers():
     )
     ask = llm_node("Compute: {question}", model, name="ask", tools=[add])
     assert ask("2+3") == "It is 5"
-    assert model.bound == [["add"]]
+    assert model.bound[0] == ["add"]
     last = model.seen[-1]
     assert last[-1][0] == "tool"
-    assert '"result": 5' in last[-1][1]
+    assert last[-1][1] == "5"
 
 
 def test_tool_errors_are_sent_back_to_the_model():
@@ -194,7 +183,6 @@ def test_tool_errors_are_sent_back_to_the_model():
     )
     ask = llm_node("{q}", model, tools=[fail])
     assert ask("go") == "sorry"
-    assert '"ok": false' in model.seen[-1][-1][1]
     assert "no luck" in model.seen[-1][-1][1]
 
 
@@ -223,7 +211,7 @@ def test_tools_work_with_chains_and_async():
         "{q}", model, tools=[(double >> plus_one) | "calc"], name="ask"
     )
     assert asyncio.run(ask.acall("go")) == "9"
-    assert '"result": 9' in model.seen[-1][-1][1]
+    assert model.seen[-1][-1][1] == "9"
 
 
 def test_tool_loop_stops_at_max_steps():
@@ -243,16 +231,28 @@ def test_tool_loop_stops_at_max_steps():
     assert len(model.seen) == 3
 
 
-def test_tools_conflict_with_output_schema():
-    @node()
-    def noop(x: int) -> int:
-        """Do nothing."""
-        return x
+def test_tools_and_structured_output_together():
+    """The model calls a tool, then answers with structured data."""
 
-    with pytest.raises(ValueError):
-        llm_node(
-            "{q}",
-            ToolModel(messages=iter([])),
-            tools=[noop],
-            output_schema={"type": "object"},
-        )
+    @node()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    class Answer(TypedDict):
+        total: int
+
+    model = ToolModel(
+        messages=iter(
+            [
+                tool_call("add", {"a": 2, "b": 3}),
+                tool_call("Answer", {"total": 5}, "2"),
+            ]
+        ),
+        bound=[],
+        seen=[],
+    )
+    ask = llm_node("{q}", model, tools=[add], output_schema=Answer, name="ask")
+    assert ask("2+3") == {"total": 5}
+    assert sorted(model.bound[0]) == ["Answer", "add"]
+    assert "5" in model.seen[-1][-1][1]

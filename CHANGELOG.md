@@ -7,8 +7,13 @@
   works without parentheses. A timeout raises `NodeTimeoutError`.
   `llm_node` accepts `retries`, `backoff` and `timeout`.
 - `llm_node(..., tools=[...], max_steps=10)`: the model can call nodes,
-  chains, `Tool` objects or a `Toolkit`; the node runs the tool-calling
-  loop and sends tool errors back to the model. New `LLMToolLoopError`.
+  chains, `Tool` objects or a `Toolkit`, together with `output_schema`.
+  `llm_node` now runs LangChain's `create_agent`. New `LLMToolLoopError`.
+- `streamgraph.compose.build_pipeline`: build sequences, parallel layers,
+  conditions and loops from a JSON description of registered tools.
+- MCP servers offer `run_pipeline`, `create_pipeline` and
+  `delete_pipeline` so the model can assemble its own pipelines from the
+  registered nodes (`compose=False` disables them). `Toolkit.remove()`.
 - `Layer(..., on_error="collect")` returns the exception of a failed node
   in its place instead of aborting the layer.
 - `Base.stream()` and `Base.astream()`: events for every node, chain and

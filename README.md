@@ -288,6 +288,26 @@ Add it to an MCP client (for example Claude Desktop or Claude Code) as a
 stdio server that runs `python path/to/server.py`. Errors are returned to
 the model as tool errors that name the node that failed.
 
+The server also lets the model **build its own pipelines** from the
+registered nodes and chains (`serve(..., compose=False)` turns this off):
+
+- `run_pipeline` assembles and runs a pipeline once,
+- `create_pipeline` saves it as a new tool, `delete_pipeline` removes it.
+
+```json
+{"sequence": [
+  "words",
+  {"parallel": {"stats": "stats", "longest": "longest_word"}},
+  {"if": "is_long", "then": "summarize", "else": "echo"}
+]}
+```
+
+A pipeline is a tool name, a `sequence`, a `parallel` (list or dict),
+an `if` / `then` / `else` or a `loop` / `until` (with `max_iterations`),
+nested as needed. Conditions are registered nodes that return a boolean.
+The same format works in Python with
+`streamgraph.compose.build_pipeline(spec, toolkit)`.
+
 ### With any tool-calling API
 
 ```python
@@ -349,14 +369,24 @@ assistant = llm_node(
 assistant("How do I enable logging?")
 ```
 
-`llm_node` runs the whole loop: it calls the model, runs the tools the
-model asks for (concurrently with `acall`), sends the results back and
-repeats until the model answers. A tool that raises is reported to the
-model as an error so it can retry with different arguments. Nodes and
+`llm_node` runs LangChain's `create_agent`: the model calls the tools it
+needs, gets the results (a tool that raises is reported to the model so it
+can retry with other arguments) and repeats until it answers. Nodes and
 chains are tools exactly as in the MCP section: the schema comes from the
 type hints and docstring, and chains need a name. The model must support
-tool calling. After `max_steps` calls it raises `LLMToolLoopError`. Tools
-cannot be combined with `output_schema`.
+tool calling. After `max_steps` model calls it raises `LLMToolLoopError`.
+
+Tools and `output_schema` work together: the model can use the tools and
+still return data that matches the schema.
+
+```python
+report = llm_node(
+    "Research {topic}",
+    model="anthropic:claude-opus-5-5",
+    tools=[search_docs],
+    output_schema=Report,       # dataclass, TypedDict, pydantic or JSON Schema
+)
+```
 
 ## Async execution
 
