@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Project tooling moved from Poetry to [uv](https://docs.astral.sh/uv/):
+  PEP 621 `pyproject.toml`, `hatchling` build backend, `uv.lock`, and CI
+  workflows that use `uv sync` / `uv run`. Development setup is now
+  `uv sync --all-extras`.
+
 ## 0.2.0
 
 ### Added
