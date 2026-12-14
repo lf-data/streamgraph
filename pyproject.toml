@@ -1,12 +1,12 @@
-[tool.poetry]
+[project]
 name = "streamgraph-python"
 version = "0.2.0"
 description = "Compose Python functions into pipelines and expose them as tools for LLMs and MCP servers."
-authors = ["Francesco Lorè <flore9819@gmail.com>"]
 readme = "README.md"
-homepage = "https://github.com/lf-data/streamgraph"
-repository = "https://github.com/lf-data/streamgraph"
+requires-python = ">=3.10"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Francesco Lorè", email = "flore9819@gmail.com" }]
 keywords = ["pipeline", "dag", "llm", "mcp", "tools", "agents", "claude"]
 classifiers = [
   "Programming Language :: Python :: 3",
@@ -14,48 +14,61 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Intended Audience :: Developers",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Software Development :: Libraries :: Python Modules",
-  "Typing :: Typed"
+  "Typing :: Typed",
 ]
-packages = [
-    { include = "streamgraph"}
+dependencies = [
+  "colorama>=0.4.6,<0.5",
+  "python-json-logger>=2.0.7,<3",
 ]
-include = ["streamgraph/py.typed"]
 
-[tool.poetry.dependencies]
-python = ">=3.10"
-colorama = "^0.4.6"
-python-json-logger = "^2.0.7"
-mcp = { version = ">=2.0", optional = true, python = ">=3.10" }
-langchain = { version = ">=1.0", optional = true, python = ">=3.11,<4.0" }
-langchain-anthropic = { version = ">=1.0", optional = true, python = ">=3.11,<4.0" }
-langchain-openai = { version = ">=1.0", optional = true, python = ">=3.11,<4.0" }
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+llm = ["langchain>=1.0; python_version >= '3.11'"]
+anthropic = [
+  "langchain>=1.0; python_version >= '3.11'",
+  "langchain-anthropic>=1.0; python_version >= '3.11'",
+]
+openai = [
+  "langchain>=1.0; python_version >= '3.11'",
+  "langchain-openai>=1.0; python_version >= '3.11'",
+]
+all = [
+  "mcp>=2.0",
+  "langchain>=1.0; python_version >= '3.11'",
+]
 
-[tool.poetry.extras]
-mcp = ["mcp"]
-llm = ["langchain"]
-anthropic = ["langchain", "langchain-anthropic"]
-openai = ["langchain", "langchain-openai"]
-all = ["mcp", "langchain"]
-
-[tool.poetry.urls]
+[project.urls]
+Homepage = "https://github.com/lf-data/streamgraph"
+Repository = "https://github.com/lf-data/streamgraph"
 "Bug Tracker" = "https://github.com/lf-data/streamgraph/issues"
 
-[tool.poetry.group.dev.dependencies]
-flake8 = "^7.1.1"
-pytest = "^8.3.3"
-black = "^24.10.0"
-flake8-bugbear = "^24.8.19"
-flake8-docstrings = "^1.7.0"
-mypy = "^1.13"
+[dependency-groups]
+dev = [
+  "flake8>=7.1.1",
+  "pytest>=8.3.3",
+  "black>=24.10.0",
+  "flake8-bugbear>=24.8.19",
+  "flake8-docstrings>=1.7.0",
+  "mypy>=1.13",
+]
 
 [build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["streamgraph"]
+
+[tool.hatch.build.targets.sdist]
+include = ["streamgraph", "tests", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.uv]
+default-groups = ["dev"]
+
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true

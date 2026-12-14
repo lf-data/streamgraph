@@ -20,13 +20,11 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Install Poetry
-        run: |
-          curl -sSL https://install.python-poetry.org | python3 -
-          echo 'export PATH="$HOME/.local/bin:$PATH"' >> $GITHUB_ENV
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
 
       - name: Install dependencies
-        run: poetry install --with dev
+        run: uv sync --locked
 
       - name: Check code formatting
-        run: poetry run black --check . -l 79
+        run: uv run black --check . -l 79
