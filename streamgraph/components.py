@@ -29,12 +29,11 @@ Utility Functions:
 
 import logging
 import json
-import os
-import multiprocessing.pool
 import base64
+import copy
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, Union
-from functools import lru_cache
-from copy import deepcopy
 import requests
 from .utils import (
     _input_args,
@@ -50,88 +49,33 @@ logger = logging.getLogger(__name__)
 
 counter = _id_counter()
 
-lru_cache(maxsize=2)
-
 
 def _reset_id(nodes: Union[List, Dict, Tuple]) -> Union[List, Dict, Tuple]:
-    """Reset the IDs of nodes and their nested structures to new unique values.
+    """Clone a collection of nodes, giving each clone a new unique ID.
 
-    This function takes a collection of nodes, either a list, dictionary,
-    or tuple, and generates a new unique ID for
-    each node within the collection. It also recursively processes nested
-    nodes, including `IfNode`, `Chain`, and `Layer`,
-    ensuring that all nested nodes receive new IDs and that the internal
-    structures are correctly updated.
+    Every node is cloned with its own ``_clone`` method, which copies
+    the node structure (nested chains, layers and branches) but never the
+    wrapped functions or the objects they are bound to.
 
     Args:
         nodes (Union[List, Dict, Tuple]): A collection of nodes to
             be processed. Nodes must be instances of `Base`.
 
     Returns:
-        Union[List, Dict, Tuple]: The collection of nodes with updated IDs.
+        Union[List, Dict]: The cloned collection with updated IDs.
 
     Raises:
         AssertionError: If any item in the collection
             is not an instance of `Base`.
     """
-    if isinstance(nodes, dict):
-        nodes = {node: deepcopy(nodes[node]) for node in nodes}
-    else:
-        nodes = [deepcopy(node) for node in nodes]
-    for nodeid in nodes:
-        if isinstance(nodes, dict):
-            node_to_reset = nodes[nodeid]
-        else:
-            node_to_reset = nodeid
-
+    items = nodes.values() if isinstance(nodes, dict) else nodes
+    for item in items:
         assert isinstance(
-            node_to_reset, Base
+            item, Base
         ), "The items in 'nodes' must be Base instances"
-        node_to_reset.id = node_to_reset.name + str(next(counter))
-        if (
-            isinstance(node_to_reset, Base)
-            and hasattr(node_to_reset, "true_node")
-            and hasattr(node_to_reset, "false_node")
-        ):
-            node_to_reset.true_node = deepcopy(node_to_reset.true_node)
-            node_to_reset.true_node.id = node_to_reset.true_node.name + str(
-                next(counter)
-            )
-            if hasattr(node_to_reset.true_node, "_nodes"):
-                node_to_reset.true_node._nodes = _reset_id(
-                    node_to_reset.true_node._nodes
-                )
-
-            node_to_reset.false_node = deepcopy(node_to_reset.false_node)
-            node_to_reset.false_node.id = node_to_reset.false_node.name + str(
-                next(counter)
-            )
-            if hasattr(node_to_reset.false_node, "_nodes"):
-                node_to_reset.false_node._nodes = _reset_id(
-                    node_to_reset.false_node._nodes
-                )
-        elif isinstance(node_to_reset, Base) and hasattr(
-            node_to_reset, "loop_node"
-        ):
-            node_to_reset.loop_node = deepcopy(node_to_reset.loop_node)
-            node_to_reset.loop_node.id = node_to_reset.loop_node.name + str(
-                next(counter)
-            )
-            if hasattr(node_to_reset.loop_node, "_nodes"):
-                node_to_reset.loop_node._nodes = _reset_id(
-                    node_to_reset.loop_node._nodes
-                )
-        elif isinstance(node_to_reset, (Chain, Layer)):
-            node_to_reset._nodes = _reset_id(node_to_reset._nodes)
-
-        if isinstance(nodes, dict):
-            nodes[nodeid] = node_to_reset
-        else:
-            nodeid = node_to_reset
-    return nodes
-
-
-lru_cache(maxsize=2)
+    if isinstance(nodes, dict):
+        return {key: value._clone() for key, value in nodes.items()}
+    return [item._clone() for item in nodes]
 
 
 def _create_mermaid(nodes: Union[List, Tuple, Dict]) -> Tuple:
@@ -320,9 +264,6 @@ def _create_mermaid(nodes: Union[List, Tuple, Dict]) -> Tuple:
     return first_node, lines, last_node
 
 
-lru_cache(maxsize=2)
-
-
 def _check_input_node(inputs: Union[List, Tuple, Dict, "Base"]) -> None:
     """Validate that the input consists of `Base` instances.
 
@@ -352,9 +293,6 @@ def _check_input_node(inputs: Union[List, Tuple, Dict, "Base"]) -> None:
             )
 
 
-lru_cache(maxsize=2)
-
-
 def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
     """Convert inputs into a `Layer` if they are iterables.
 
@@ -382,14 +320,6 @@ def _convert_parallel_node(inputs: Union[List, Tuple, Dict, "Base"]) -> Any:
     if isinstance(inputs, Base):
         return inputs
 
-    if isinstance(inputs, dict):
-        for key in inputs:
-            if isinstance(inputs[key], (list, tuple, dict)):
-                inputs[key] = _convert_parallel_node(inputs[key])
-    else:
-        for x in inputs:
-            if isinstance(x, (list, tuple, dict)):
-                x = _convert_parallel_node(x)
     return Layer(inputs)
 
 
@@ -439,6 +369,23 @@ class Base:
         raise NotImplementedError(
             "This method should be implemented" "by subclasses"
         )
+
+    def _new_id(self) -> str:
+        """Return a fresh unique ID for this object."""
+        return self.name + str(next(counter))
+
+    def _clone(self) -> "Base":
+        """Return a structural copy of the object with a new ID.
+
+        The copy shares the wrapped functions (and the objects they are
+        bound to) with the original, so nodes built from methods of API
+        clients, database connections or locks can be reused freely.
+        """
+        clone = copy.copy(self)
+        clone.id = self._new_id()
+        if hasattr(self, "_nodes"):
+            clone._nodes = _reset_id(self._nodes)
+        return clone
 
     def __rshift__(self, other) -> "Base":
         """Add a node to the chain after the current node.
@@ -568,9 +515,9 @@ class Chain(Base):
             ValueError: If the provided name is not a string.
         """
         if isinstance(other, str):
-            cself = deepcopy(self)
+            cself = self._clone()
             cself.name = other
-            cself.id = cself.name + str(next(counter))
+            cself.id = cself._new_id()
             return cself
 
         raise ValueError("The name be 'str'")
@@ -591,7 +538,6 @@ class Chain(Base):
             chain = Chain(nodes=[other] + self._nodes)
         else:
             chain = Chain(nodes=self._nodes + [other])
-        chain._nodes = _reset_id(chain._nodes)
         return chain
 
     def __call__(self, *args, **kwargs) -> Any:
@@ -803,8 +749,9 @@ class Layer(Base):
         Raises:
             AssertionError: If any of the nodes are instances of `Layer`.
         """
-        assert (
-            len([node for node in nodes if isinstance(node, Layer)]) == 0
+        members = nodes.values() if isinstance(nodes, dict) else nodes
+        assert not any(
+            isinstance(member, Layer) for member in members
         ), "Layers cannot contain other Layers"
         assert len(nodes) > 1, "There must be at least two nodes"
         _check_input_node(nodes)
@@ -816,6 +763,44 @@ class Layer(Base):
             self.name = "Layer"
         self._is_dict = isinstance(nodes, dict)
         self.id = self.name + str(next(counter))
+        self._executor = None
+        self._executor_lock = threading.Lock()
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        """Return the layer's thread pool, creating it on first use.
+
+        The pool is created once per layer and reused by every call,
+        instead of starting new threads on each execution. The calling
+        thread runs the first node itself, so the pool needs one worker
+        less than the number of nodes.
+        """
+        if self._executor is None:
+            with self._executor_lock:
+                if self._executor is None:
+                    self._executor = ThreadPoolExecutor(
+                        max_workers=max(len(self._nodes) - 1, 1),
+                        thread_name_prefix=f"streamgraph-{self.id}",
+                    )
+        return self._executor
+
+    def _clone(self) -> "Layer":
+        """Return a copy of the layer with its own (lazy) thread pool."""
+        clone = super()._clone()
+        clone._executor = None
+        clone._executor_lock = threading.Lock()
+        return clone
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Drop the thread pool and lock when copying or pickling."""
+        state = self.__dict__.copy()
+        state["_executor"] = None
+        state.pop("_executor_lock", None)
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore a layer from its pickled state."""
+        self.__dict__.update(state)
+        self._executor_lock = threading.Lock()
 
     def add_node(self, other, before: bool) -> "Chain":
         """Add a node to the chain, either before or after the current layer.
@@ -833,7 +818,6 @@ class Layer(Base):
             chain = Chain(nodes=[other, self])
         else:
             chain = Chain(nodes=[self, other])
-        chain._nodes = _reset_id(chain._nodes)
         return chain
 
     def __call__(self, *args, **kwargs) -> Any:
@@ -855,22 +839,24 @@ class Layer(Base):
             logger.info(
                 "Start Layer", extra={"id": self.id, "name_class": self.name}
             )
-            res = {} if self._is_dict else []
-            cpus = max([int(os.cpu_count() / 2), 1])
-
-            def run_node(node_input, args, kwargs):
-                return node_input(*args, **kwargs)
-
-            with multiprocessing.pool.ThreadPool(cpus) as pool:
-                if self._is_dict:
-                    keys = list(self._nodes.keys())
-                    nodes = list(self._nodes.values())
-                    input_map = [(node, args, kwargs) for node in nodes]
-                    output = pool.starmap(run_node, input_map)
-                    res = dict(zip(keys, output))
-                else:
-                    input_map = [(node, args, kwargs) for node in self._nodes]
-                    res = pool.starmap(run_node, input_map)
+            if self._is_dict:
+                keys = list(self._nodes.keys())
+                members = list(self._nodes.values())
+            else:
+                members = list(self._nodes)
+            executor = self._get_executor()
+            futures = [
+                executor.submit(member, *args, **kwargs)
+                for member in members[1:]
+            ]
+            try:
+                first = members[0](*args, **kwargs)
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+            output = [first] + [future.result() for future in futures]
+            res = dict(zip(keys, output)) if self._is_dict else output
             logger.info(
                 "End Layer", extra={"id": self.id, "name_class": self.name}
             )
@@ -962,7 +948,6 @@ class Node(Base):
             chain = Chain(nodes=[other, self])
         else:
             chain = Chain(nodes=[self, other])
-        chain._nodes = _reset_id(chain._nodes)
         return chain
 
     def __call__(self, *args, **kwargs) -> Any:
@@ -979,22 +964,22 @@ class Node(Base):
             Exception: If an error occurs during the function execution.
         """
         try:
-            logger.info(
+            logger.debug(
                 "Start Node", extra={"id": self.id, "name_class": self.name}
             )
 
             if not self.positional_or_keyword:
-                logger.info(
+                logger.debug(
                     "Select input args",
                     extra={"id": self.id, "name_class": self.name},
                 )
                 inp_args = _input_args(args, kwargs, node_args=self.args)
-                logger.info(
+                logger.debug(
                     "End Node", extra={"id": self.id, "name_class": self.name}
                 )
                 return self.func(**inp_args)
 
-            logger.info(
+            logger.debug(
                 "End Node", extra={"id": self.id, "name_class": self.name}
             )
             return self.func(*args, **kwargs)
