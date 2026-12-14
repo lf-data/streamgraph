@@ -10,8 +10,8 @@
   MCP tools (extra `mcp`).
 - `streamgraph.llm.llm_node`: prompt templates as nodes that call any chat
   model supported by LangChain (Anthropic, OpenAI, Ollama, Google, ...),
-  with structured output; `claude_node` uses Claude by default
-  (extras `llm`, `anthropic`, `openai`; Python 3.11+).
+  with structured output (extras `llm`, `anthropic`, `openai`;
+  Python 3.11+).
 - Async execution with `acall()` on every node type.
 - `streamgraph.trace()` for per-node spans with timings and errors.
 - `loopnode(..., max_iterations=N)`.
